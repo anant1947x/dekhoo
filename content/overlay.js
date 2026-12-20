@@ -117,17 +117,20 @@ class OverlayCanvas {
     const loop = currentTime => {
       if (!this.isActive || !this.ctx) return;
 
-      const rawDelta = Math.min(0.05, Math.max(0, (currentTime - this.lastTime) / 1000));
+      const rawDelta = Math.max(0, (currentTime - this.lastTime) / 1000);
       this.lastTime = currentTime;
 
       if (!this.isDocumentHidden) {
-        const delta = rawDelta * this.speedMultiplier;
+        const delta = Math.min(0.1, rawDelta * this.speedMultiplier);
         this.scrollImpulse *= Math.exp(-delta * 8);
         this.ctx.clearRect(0, 0, this.width, this.height);
 
         for (const renderer of this.renderers) {
           if (renderer.setScrollMotion) renderer.setScrollMotion(this.scrollImpulse);
-          if (renderer.update) renderer.update(delta, currentTime, this.scrollImpulse);
+          // The scripted descent is independent of the spring solver.
+          // Keep its timing even on a machine with slow software rendering.
+          const elapsed = renderer.intro ? Math.min(0.5, rawDelta * this.speedMultiplier) : delta;
+          if (renderer.update) renderer.update(elapsed, currentTime, this.scrollImpulse);
           if (renderer.render) renderer.render(this.ctx, this.width, this.height);
         }
       }

@@ -81,7 +81,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <h3>Inactivity Threshold</h3>
-              <p>Days of inactivity before webs and dust appear on a site.</p>
+              <p>Set to 0 to show webs on every page load.</p>
             </div>
             <div class="setting-control">
               <input type="range" id="opt-inactivity-days" min="0" max="90" value="7" class="slider">
@@ -116,7 +116,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <h3>Web Density</h3>
-              <p>Low grows two webs, Medium three, and High or Extreme four. Higher densities add more strands.</p>
+              <p>Higher levels add more webs, tighter spirals and thicker curtains of silk in the corners.</p>
             </div>
             <div class="option-group" id="opt-web-density">
               <button class="option-btn" data-value="low">Low</button>
@@ -129,7 +129,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <h3>Dust Intensity</h3>
-              <p>Amount of floating dust particles.</p>
+              <p>Controls drifting dust, settled grit and shading at the edges.</p>
             </div>
             <div class="option-group" id="opt-dust-intensity">
               <button class="option-btn" data-value="low">Low</button>
@@ -140,8 +140,8 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <h3>Crawling Spider</h3>
-              <p>Watch 3D spiders walk on silk that bends under their feet. They flee the brush and stay still when reduced motion is enabled.</p>
+              <h3>Show spiders</h3>
+              <p>Tap once to startle a spider or twice to make it lunge. Reduced motion keeps spiders still and skips the intro.</p>
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="opt-spider-enabled" checked>
@@ -152,7 +152,7 @@
           <div class="setting-row" id="spider-count-row">
             <div class="setting-info">
               <h3>Spider Count</h3>
-              <p>One spider starts the web. More arrive over time, up to this limit. Auto follows web density.</p>
+              <p>After the giant retreats, Auto brings in 2 to 5 spiders based on density. Choose 1 to 6 for a fixed count.</p>
             </div>
             <div class="setting-control">
               <input type="range" id="opt-spider-count" min="0" max="6" step="1" value="0" class="slider" aria-label="Spider count, zero follows web density">
@@ -163,7 +163,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <h3>Web Color</h3>
-              <p>Color of spider web strands.</p>
+              <p>The default gray adapts to scene contrast. Other colors stay fixed.</p>
             </div>
             <div class="color-picker-group">
               <input type="color" id="opt-web-color" value="#e0e0e0" class="color-input">
@@ -174,7 +174,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <h3>Dust Color</h3>
-              <p>Color of dust particles.</p>
+              <p>The default gray adapts to scene contrast. Other colors tint the dust and settled grit.</p>
             </div>
             <div class="color-picker-group">
               <input type="color" id="opt-dust-color" value="#b8b8b8" class="color-input">
@@ -197,7 +197,10 @@
 
         <!-- Live Preview -->
         <div class="preview-card">
-          <h3>Live Preview</h3>
+          <div class="preview-header">
+            <h3>Live preview</h3>
+            <button type="button" id="replay" class="toolbar-btn">Replay intro</button>
+          </div>
           <div class="preview-container">
             <canvas id="preview-canvas"></canvas>
           </div>
@@ -412,6 +415,11 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast"></div>
 
+  <script src="../content/scene-settings.js"></script>
+  <script src="../content/scene-3d.js"></script>
+  <script src="../content/web-renderer.js"></script>
+  <script src="../content/spider-renderer.js"></script>
+  <script src="../content/dust-system.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

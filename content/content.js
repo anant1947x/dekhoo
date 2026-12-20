@@ -30,65 +30,25 @@
   let lastDaysSinceVisit = 0;
   let isInitializing = false;
 
-  function getAdaptiveColors(settings, pageTone) {
-    // A web needs a little contrast on the current site, but it should never
-    // read as a bright decal. The page-tone sample is local-only and examines
-    // just computed colours; no page data leaves the tab.
-    const isDark = settings.theme === 'dark' ||
-      (settings.theme === 'auto' && Boolean(pageTone?.isDark));
+  let requestId = 0;
+  let introShown = false;
+  let lastSettings;
+  let cleaned = false;
 
-    const adaptive = isDark
-      ? {
-          isDark: true,
-          webColor: '#d8d2be',
-          particleColor: '#c5b7a4',
-          dustDark: '#817566',
-          dustLight: '#ebe1d2',
-          webShadowColor: 'rgba(0, 0, 0, 0.72)',
-          webHighlightColor: 'rgba(255, 249, 238, 0.34)'
-        }
-      : {
-          isDark: false,
-          webColor: '#342e27',
-          particleColor: '#716252',
-          dustDark: '#493c31',
-          dustLight: '#a89680',
-          webShadowColor: 'rgba(26, 17, 11, 0.66)',
-          webHighlightColor: 'rgba(255, 246, 230, 0.28)'
-        };
-
-    // Preserve a deliberate custom color chosen by the user, while the
-    // shipped defaults inherit the selected fixed scene palette.
-    const webColor = String(settings.webColor || '').toLowerCase();
-    const particleColor = String(settings.particleColor || '').toLowerCase();
-    const defaultWeb = !webColor || ['#e0e0e0', '#c8b89a'].includes(webColor);
-    const defaultParticle = !particleColor || ['#b8b8b8', '#9e8e78'].includes(particleColor);
-
-    return {
-      ...adaptive,
-      webColor: defaultWeb ? adaptive.webColor : settings.webColor,
-      particleColor: defaultParticle ? adaptive.particleColor : settings.particleColor
-    };
-  }
-
-  function scaleByAge(settings, days) {
-    const scaled = { ...settings };
-    const threshold = Math.max(1, Number(settings.inactivityDays) || 1);
-    const ratio = Math.max(1, Math.min(days / threshold, 5));
-
-    // Keep the user's density choice intact. Age enhances the chosen scene
-    // rather than silently changing a Low setting into Extreme.
-    scaled._ageIntensity = Math.min(1, Math.max(0, (ratio - 1) / 3));
-    scaled._ageRatio = ratio;
-    return scaled;
+  function reactToTap(event) {
+    if (event.button !== 0 || event.isPrimary === false || !overlay?.isActive ||
+        event.target?.closest?.('#spiderweb-clean-btn, #spiderweb-auto-btn, #spiderweb-done-btn')) return;
+    spiderRenderer?.tap(event.clientX, event.clientY, event.timeStamp);
   }
 
   function destroyEffects() {
+    requestId++;
+    window.removeEventListener('pointerdown', reactToTap, true);
+    soundManager?.dispose();
     if (dusterEngine && dusterEngine.destroy) dusterEngine.destroy();
     if (spiderRenderer && spiderRenderer.destroy) spiderRenderer.destroy();
     if (webRenderer && webRenderer.destroy) webRenderer.destroy();
     if (overlay && overlay.destroy) overlay.destroy();
-
 
     overlay = null;
     webRenderer = null;
@@ -112,15 +72,10 @@
       }
       layoutAnalyzer = new LayoutAnalyzer();
       layoutAnalyzer.refresh(window.innerWidth, window.innerHeight, true);
-      const adaptiveColors = getAdaptiveColors(rawSettings, layoutAnalyzer.tone);
-      const settings = scaleByAge({
-        ...rawSettings,
-        webColor: adaptiveColors.webColor,
-        particleColor: adaptiveColors.particleColor,
-        _adaptiveColors: adaptiveColors,
-        _sceneLayout: layoutAnalyzer,
-        _sceneSeed: sceneIdentity || (hostname + '::' + daysSinceVisit)
-      }, daysSinceVisit);
+      const settings = window.__spiderSceneSettings(rawSettings, layoutAnalyzer.tone, daysSinceVisit);
+      settings._sceneSeed = sceneIdentity;
+      settings._skipIntro = introShown;
+      lastSettings = rawSettings;
 
       const OverlayCanvas = window.__spiderWebOverlay;
       const WebRenderer = window.__spiderWebRenderer;
@@ -150,30 +105,22 @@
         soundManager,
         spiderRenderer
       );
+      dusterEngine.onComplete = () => {
+        cleaned = true;
+        window.removeEventListener('pointerdown', reactToTap, true);
+      };
 
       const scene = new window.__spiderScene3D(overlay, webRenderer, spiderRenderer, dustSystem);
-      if (!scene.gl) {
-        webRenderer.cleanAll();
-        dustSystem.flatDust = true;
+      dustSystem.flatDust = !scene.gl;
+      // Integrate the silk before solving foot placement and drawing.
+      for (const renderer of [dustSystem, webRenderer, spiderRenderer, scene, dusterEngine]) {
+        overlay.addRenderer(renderer);
       }
-      // Integrate the loaded web before solving foot placement and drawing.
-      overlay.addRenderer(dustSystem);
-      if (scene.gl) {
-        overlay.addRenderer(webRenderer);
-        overlay.addRenderer(spiderRenderer);
-        overlay.addRenderer(scene);
-      }
-      overlay.addRenderer(dusterEngine);
       overlay.startRenderLoop(settings.animationSpeed);
       dusterEngine.init();
-
+      window.addEventListener('pointerdown', reactToTap, { capture: true, passive: true });
+      introShown ||= Boolean(spiderRenderer.intro);
       lastDaysSinceVisit = daysSinceVisit;
-      console.info('[Spider Web & Dust] Scene ready:', {
-        density: settings.webDensity,
-        ageIntensity: settings._ageIntensity,
-        webCount: webRenderer.webs.length,
-        pageTone: adaptiveColors.isDark ? 'dark' : 'light'
-      });
     } catch (error) {
       console.error('[Spider Web & Dust] Could not create scene:', error);
       destroyEffects();
@@ -190,49 +137,71 @@
   }
 
   async function refreshScene(recordVisit = false) {
+    const id = ++requestId;
     try {
       const response = await getSiteStatus(recordVisit);
-      if (!response || !response.active) {
+      if (id !== requestId) return;
+      if (!response?.active || cleaned) {
         destroyEffects();
-        return response;
+        return;
       }
-
-      initEffects(
-        response.settings,
-        Number(response.daysSinceVisit) || 0,
-        hostname + '::' + (Number(response.lastVisit) || response.daysSinceVisit || 'scene')
-      );
-      return response;
+      if (overlay?.isActive) {
+        updateScene(response.settings, response.daysSinceVisit);
+        return;
+      }
+      initEffects(response.settings, Number(response.daysSinceVisit) || 0, hostname + '::' + response.lastVisit);
     } catch (error) {
-      if (!chrome.runtime.lastError) {
-        console.warn('[Spider Web & Dust] Site status check failed:', error);
-      }
-      return null;
+      console.warn('[Spider Web & Dust] Site status check failed:', error);
+    }
+  }
+
+  function updateScene(raw, days = lastDaysSinceVisit) {
+    const old = lastSettings;
+    const settings = webRenderer.settings;
+    const resolved = window.__spiderSceneSettings(raw, layoutAnalyzer.tone, days);
+    const changed = key => raw[key] !== old[key];
+    lastSettings = raw;
+    const ageChanged = days !== lastDaysSinceVisit || changed('inactivityDays');
+    lastDaysSinceVisit = days;
+    Object.assign(settings, resolved);
+    overlay.speedMultiplier = settings.animationSpeed;
+    soundManager.updateSettings(settings);
+    if (changed('dusterStyle') || changed('cleaningMode')) dusterEngine.updateSettings(changed('cleaningMode'));
+    if (changed('dustIntensity') || changed('particleColor') || changed('theme') || ageChanged) {
+      dustSystem.onResize(overlay.width, overlay.height);
+      webRenderer.revision++;
+    }
+    if (changed('webDensity')) {
+      webRenderer.detail = ['low', 'medium', 'high', 'extreme'].indexOf(raw.webDensity);
+      webRenderer.webs = [];
+      webRenderer.onResize(overlay.width, overlay.height);
+      // A different layout has different junctions, including different home webs.
+      spiderRenderer.spiders = [];
+      spiderRenderer.arrived = 0;
+      settings._skipIntro = true;
+      spiderRenderer.onResize(overlay.width, overlay.height);
+    } else if (changed('webColor') || changed('theme')) {
+      webRenderer.setColor(settings.webColor);
+    }
+    if (changed('spiderEnabled') || changed('spiderCount') || changed('webDensity')) {
+      spiderRenderer.syncCount();
+      webRenderer.revision++;
     }
   }
 
   function applyChangedSettings(settings) {
-    const explicitlyDisabled = !settings.globalEnabled || settings.enabledSites?.[hostname] === false;
-    if (explicitlyDisabled) {
+    if (!settings.globalEnabled || settings.enabledSites?.[hostname] === false) {
       destroyEffects();
-      return;
-    }
-
-    // The initial stale check records the visit after returning its result.
-    // A later setting change must therefore rebuild the active scene from
-    // that result instead of re-checking and accidentally treating the same
-    // page view as fresh.
-    if (overlay?.isActive) {
-      initEffects(settings, lastDaysSinceVisit, hostname + '::active::' + lastDaysSinceVisit);
-    } else {
-      refreshScene(false);
-    }
+    } else if (!overlay?.isActive || settings.inactivityDays !== lastSettings?.inactivityDays) {
+      refreshScene();
+    } else if (!cleaned && !dusterEngine.completionStarted) updateScene(settings);
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'FORCE_CLEAN') {
-      if (dusterEngine) dusterEngine.forceClean();
-      sendResponse({ success: Boolean(dusterEngine) });
+      const ready = Boolean(overlay?.isActive && !dusterEngine.completionStarted);
+      if (ready) dusterEngine.forceClean();
+      sendResponse({ success: ready });
       return false;
     } else if (message.type === 'SETTINGS_UPDATED') {
       if (message.settings) {
@@ -248,8 +217,9 @@
   });
 
   chrome.storage.onChanged.addListener((changes, namespace) => {
-    if (namespace !== 'local' || !changes.settings) return;
-    applyChangedSettings(changes.settings.newValue || {});
+    if (namespace !== 'local') return;
+    if (changes.visitHistory && !Object.keys(changes.visitHistory.newValue || {}).length) destroyEffects();
+    if (changes.settings) applyChangedSettings(changes.settings.newValue || {});
   });
 
   function handlePossibleSpaNavigation() {
@@ -273,13 +243,15 @@
     window.addEventListener('popstate', handlePossibleSpaNavigation, { passive: true });
     window.addEventListener('hashchange', handlePossibleSpaNavigation, { passive: true });
     window.addEventListener('pageshow', event => {
-      if (event.persisted) refreshScene(false);
+      if (event.persisted) {
+        layoutObserver?.observe(document.documentElement, { childList: true, subtree: true });
+        refreshScene(false);
+      }
     }, { passive: true });
     window.addEventListener('pagehide', () => {
       layoutObserver?.disconnect();
-      layoutObserver = null;
       destroyEffects();
-    }, { once: true, passive: true });
+    }, { passive: true });
   }
 
   // The first check is intentionally atomic: the worker calculates stale

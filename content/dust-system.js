@@ -46,18 +46,32 @@ class DustSystem {
   }
 
   onResize(width, height) {
+    const ratio = this.baseFilmOpacity ? this.filmOpacity / this.baseFilmOpacity : 1;
+    const previous = this.staticCanvas;
+    const sameFilm = this.lastIntensity === this.settings.dustIntensity &&
+      this.lastColor === this.settings.particleColor && this.lastTheme === this.settings.theme &&
+      this.lastAge === this.settings._ageIntensity;
     this.width = width;
     this.height = height;
     this.generateParticles();
-    this._buildStaticAtmosphere();
+    this.filmOpacity *= ratio;
+    if (ratio < 1 && previous && sameFilm) {
+      // Preserve the brush marks on resize and keep the wipe coordinates
+      // in the new viewport's CSS pixels.
+      previous.getContext('2d').setTransform(previous.width / width, 0, 0, previous.height / height, 0, 0);
+    } else this._buildStaticAtmosphere();
+    this.lastIntensity = this.settings.dustIntensity;
+    this.lastColor = this.settings.particleColor;
+    this.lastTheme = this.settings.theme;
+    this.lastAge = this.settings._ageIntensity;
   }
 
   generateParticles() {
     this.particles = [];
     this.settledParticles = [];
 
-    const floatingCounts = { low: 9, medium: 21, high: 42 };
-    const settledCounts = { low: 6, medium: 15, high: 26 };
+    const floatingCounts = { low: 14, medium: 45, high: 102 };
+    const settledCounts = { low: 12, medium: 39, high: 80 };
     const age = Math.max(0, Math.min(1, Number(this.settings._ageIntensity) || 0));
     const countBoost = Math.round(age * 6);
     const floatingCount = (floatingCounts[this.settings.dustIntensity] || floatingCounts.medium) + countBoost;
@@ -71,7 +85,7 @@ class DustSystem {
       this.settledParticles.push(this._createSettledParticle(rng));
     }
 
-    const filmLevels = { low: 0.36, medium: 0.58, high: 0.82 };
+    const filmLevels = { low: 0.29, medium: 0.62, high: 0.94 };
     this.baseFilmOpacity = Math.min(1, (filmLevels[this.settings.dustIntensity] || 0.58) + age * 0.1);
     this.filmOpacity = this.baseFilmOpacity;
   }
@@ -84,7 +98,7 @@ class DustSystem {
       opacity: 0.11 + rng() * 0.2,
       depth: 12 + rng() * 114,
       vx: (rng() - 0.5) * 0.55,
-      vy: (rng() - 0.5) * 0.34,
+      vy: (rng() - 0.27) * 0.29,
       wobblePhase: rng() * Math.PI * 2,
       wobbleRate: 0.5 + rng() * 0.8,
       color: this._getColor(rng),
@@ -126,6 +140,7 @@ class DustSystem {
 
   _getColor(rng = Math.random) {
     const colors = this.settings._adaptiveColors || {};
+    if (colors.customDust) return this.settings.particleColor;
     const value = rng();
     if (colors.isDark) {
       return value < 0.3 ? (colors.dustDark || '#827363')
@@ -203,7 +218,7 @@ class DustSystem {
     ctx.putImageData(film, 0, 0);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     this._weatherEdges(ctx, rng, intensity, dark);
-    const grainCount = Math.min(30000, this.width * this.height * 0.007) * intensity;
+    const grainCount = Math.min(35000, this.width * this.height * 0.011) * intensity;
     for (let i = 0; i < grainCount; i++) {
       const horizontal = rng() < 0.64;
       const along = rng();
@@ -211,12 +226,31 @@ class DustSystem {
       const across = rng() < 0.55 ? 1 - inset : inset;
       const x = (horizontal ? along : across) * this.width;
       const y = (horizontal ? across : along) * this.height;
-      const size = 0.55 + rng() ** 6 * 2.3;
-      ctx.fillStyle = rng() < (dark ? 0.66 : 0.23) ? '#d8cdb8' : '#312518';
+      const size = 0.5 + rng() ** 7 * 2.2;
+      ctx.fillStyle = this._getColor(rng);
       ctx.globalAlpha = (0.06 + rng() * 0.49) * (1 - inset * 2);
-      ctx.fillRect(x, y, size, size * (0.4 + rng()));
+      if (size < 1) ctx.fillRect(x, y, size, size);
+      else {
+        ctx.beginPath();
+        ctx.ellipse(x, y, size * 0.7, size * (0.18 + rng() * 0.42), rng() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
-    ctx.globalAlpha = 1;
+    // Lint collects along the sill and where the page meets the frame.
+    for (let i = 0; i < (this.width + this.height) * intensity * 0.49; i++) {
+      const x = rng() * this.width;
+      const y = (rng() ** 3 * 0.094) * this.height;
+      const base = rng() < 0.68 ? this.height - y : y;
+      const span = 1 + rng() ** 2 * 13;
+      ctx.strokeStyle = this._getColor(rng);
+      ctx.globalAlpha = 0.08 + rng() * 0.27;
+      ctx.lineWidth = 0.36 + rng() * 0.65;
+      ctx.beginPath();
+      ctx.moveTo(x, base);
+      ctx.quadraticCurveTo(x + span * 0.4, base - rng() * 3, x + span, base + (rng() - 0.5) * 6);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = Math.min(1, 0.15 + intensity);
     // Cool the edges of the scene without changing the host page's theme.
     ctx.save();
     ctx.scale(this.width, this.height);
@@ -228,6 +262,7 @@ class DustSystem {
     ctx.fillStyle = shade;
     ctx.fillRect(0,0,1,1);
     ctx.restore();
+    ctx.globalAlpha = 1;
     this.staticCanvas = canvas;
   }
 

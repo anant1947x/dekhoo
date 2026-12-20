@@ -19,6 +19,10 @@
       this.cooldown = 0;
       this.cleaned = false;
       this.scale = Math.min(1.35, Math.min(w, h) / 800);
+      if (pattern.startsWith('corner')) {
+        this.corner(w, h, Number(pattern.at(-1)), detail);
+        return;
+      }
       if (pattern === 'fan' || pattern === 'canopy') {
         this.fringe(w, h, pattern === 'canopy', detail);
         return;
@@ -33,6 +37,54 @@
       this.hub = this.last = this.node([x, y, 34 * this.scale]);
       if (orb) this.orb(width, height, detail);
       else this.sheet(width, height, w, h, detail);
+    }
+
+    // Older silk gathers in loose, unequal curtains between the two walls.
+    // Tie across folds at different depths, leaving holes and wispy edges.
+    corner(w, h, side, detail) {
+      const { rng, scale } = this;
+      const right = side % 2, bottom = side > 1;
+      const span = Math.min(w * 0.41, h * 0.52) * (0.63 + 0.14 * detail) *
+        (side === 0 ? 0.68 : side === 3 ? 0.84 : 1);
+      const rise = span * (0.73 + 0.45 * rng());
+      const peg = (x, y, z, fixed) => this.node([right ? w - x : x, bottom ? h - y : y, z], fixed);
+      const folds = [], rows = 5 + 2 * detail;
+      for (let row = 0; row < rows; row++) {
+        const size = 0.09 + 0.91 * ((row + rng() * 0.68) / rows) ** 1.34;
+        const left = rise * size * (0.82 + 0.4 * rng());
+        const top = span * size * (0.79 + 0.4 * rng());
+        const pinch = 0.22 + rng() * 0.65;
+        const line = [], count = 6 + Math.floor(rng() * 5);
+        for (let i = 0; i <= count; i++) {
+          const fixed = !i || i === count;
+          const t = fixed ? i / count : (i + 0.64 * (rng() - 0.5)) / count;
+          const curve = Math.sin(Math.PI * t);
+          const x = top * t * (1 - (1 - t) * pinch);
+          const y = left * (1 - t) * (1 - t * (pinch + 0.31)) +
+            curve * size * rise * ((bottom ? -0.05 : 0.05) + (rng() - 0.5) * 0.044);
+          const z = scale * curve * (8 + 16 * rng());
+          const inset = fixed ? 0 : scale * 5 + z * 0.23;
+          line.push(peg(Math.max(inset, x), Math.max(inset, y), z, fixed));
+        }
+        for (let i = 1; i <= count; i++) {
+          const l = this.make(line[i - 1], line[i], 0.24 + rng() * 0.49, 'fold');
+          this.curve(l, line[i - 2], line[i + 1]);
+          this.attach(l);
+        }
+        folds.push(line);
+      }
+      this.hub = this.last = folds[rows - 2][3];
+      for (let row = 1; row < rows; row++) {
+        const outer = folds[row];
+        for (let i = 1; i < outer.length - 1; i++) {
+          if (rng() < 0.24) continue;
+          const inner = folds[Math.max(0, row - 1 - Math.floor(rng() ** 2 * 3))];
+          const j = Math.round((i / (outer.length - 1)) * (inner.length - 1) + (rng() - 0.5) * 3);
+          const link = this.make(outer[i], inner[clamp(j, 0, inner.length - 1)], 0.25 + rng() * 0.37, 'lace');
+          link.sag = 0.028 + rng() * 0.115;
+          this.attach(link);
+        }
+      }
     }
 
     // Short open webs at the margins. Work back and forth, occasionally
@@ -101,8 +153,8 @@
     orb(width, height, detail) {
       const { hub, rng, scale } = this;
       const [x, y] = hub.rest;
-      const count = 12 + 2 * detail + Math.floor(rng() * 6),
-        turns = 5 + detail + Math.floor(rng() * 4);
+      const count = 16 + 2 * detail + Math.floor(rng() * 5),
+        turns = 10 + 2 * detail + Math.floor(rng() * 3);
       const direction = rng() < 0.5 ? 1 : -1;
       const startRay = Math.floor(rng() * count);
       const wrap = (i) => ((i % count) + count) % count;
@@ -216,6 +268,7 @@
         const knot = spiral[i];
         const line = this.make(spiral[i - 1], knot, 0.49 + rng() * 0.17, 'capture');
         this.curve(line, spiral[i - 2], spiral[i + 1]);
+        line.sag *= 1.8;
         this.go(knot, [line], scaffold.has(knot) ? [scaffold.get(knot)] : []);
       }
       this.go(hub);
@@ -278,7 +331,7 @@
         const [to] = routes.splice(Math.floor(rng() * routes.length), 1);
         drape(to, 0.17 + rng() * 0.31, rng() * 1.42 - 0.71, 'capture');
       }
-      for (let i = 0; i < 6 + detail * 2; i++) {
+      for (let i = 0; i < 12 + detail * 5; i++) {
         const run = runs[(i * 5 + 2) % 9];
         const index = 1 + Math.floor(rng() * 5);
         const to = run[index] === from ? run[(index % 5) + 1] : run[index];
@@ -296,7 +349,7 @@
     }
 
     node(rest, pinned = false) {
-      const node = { rest, p: rest.slice(), v: [0, 0, 0], force: [0, 0, 0], load: 0, pinned };
+      const node = { rest, p: rest.slice(), v: [0, 0, 0], force: [0, 0, 0], load: 0, pinned, links: [] };
       this.nodes.push(node);
       return node;
     }
@@ -321,6 +374,8 @@
 
     attach(thread) {
       this.threads.push(thread);
+      thread.a.links.push(thread);
+      thread.b.links.push(thread);
     }
     connect(a, b, r, type) {
       this.attach(this.make(a, b, r, type));
@@ -342,6 +397,56 @@
 
     finish() {
       while (this.next) this.tie();
+    }
+
+    // Start with a weathered structure. Leave the inner spiral, cross ties
+    // and fringe for live construction, with both ends on existing silk.
+    prepare() {
+      const remaining = this.pattern === 'orb' ? Math.floor(this.steps.length * 0.24)
+        : this.pattern === 'sheet' ? 10 : Math.floor(this.steps.length * 0.35);
+      while (this.cursor < this.steps.length - remaining) this.tie();
+      for (const node of this.nodes) node.v[1] = 0;
+    }
+
+    knot(node) {
+      const thread = node.links.find(l => !l.broken && l.type !== 'guide') || node.links.find(l => !l.broken);
+      return thread && { web: this, thread, t: Number(thread.b === node) };
+    }
+
+    // A* between two material points. Keeping the edge parameters instead
+    // of screen coordinates lets the path bend under the spider as it walks.
+    route(start, end) {
+      if (start.web !== this || end.web !== this || start.thread.broken || end.thread.broken) return null;
+      if (start.thread === end.thread) return [end];
+      const open = new Set(), best = new Map();
+      const goal = this.point(end.thread, end.t);
+      const visit = (node, cost, prev, thread) => {
+        if (best.get(node)?.cost <= cost) return;
+        best.set(node, { cost, prev, thread, score: cost + Math.hypot(...sub(goal, node.p)) });
+        open.add(node);
+      };
+      visit(start.thread.a, start.thread.length * start.t, null, start.thread);
+      visit(start.thread.b, start.thread.length * (1 - start.t), null, start.thread);
+      while (open.size) {
+        let node;
+        for (const n of open) if (!node || best.get(n).score < best.get(node).score) node = n;
+        open.delete(node);
+        if (node === end.thread.a || node === end.thread.b) {
+          const route = [end];
+          while (node) {
+            const { thread, prev } = best.get(node);
+            route.push({ web: this, thread, t: Number(thread.b === node) });
+            node = prev;
+          }
+          return route.reverse();
+        }
+        for (const line of node.links) {
+          if (line.broken) continue;
+          const next = node === line.a ? line.b : line.a;
+          visit(next, best.get(node).cost + line.length, node, line);
+        }
+      }
+      return null;
     }
 
     // A shallow catenary approximation shared by contact and rendering.
@@ -373,8 +478,12 @@
         best = radius * radius;
       for (const line of this.threads) {
         if (line.broken) continue;
-        const axis = sub(line.b.p, line.a.p);
-        const t = clamp(dot(sub(pos, line.a.p), axis) / Math.max(0.001, dot(axis, axis)), 0, 1);
+        const a = line.a.p, b = line.b.p;
+        const pad = radius + line.length * line.sag + 4;
+        if (pos[0] < Math.min(a[0], b[0]) - pad || pos[0] > Math.max(a[0], b[0]) + pad ||
+            pos[1] < Math.min(a[1], b[1]) - pad || pos[1] > Math.max(a[1], b[1]) + pad) continue;
+        const axis = sub(b, a);
+        const t = clamp(dot(sub(pos, a), axis) / Math.max(0.001, dot(axis, axis)), 0, 1);
         const p = this.point(line, t);
         const score = (pos[0] - p[0]) ** 2 + (pos[1] - p[1]) ** 2 + 0.12 * (pos[2] - p[2]) ** 2;
         if (score < best) {
@@ -478,18 +587,42 @@
     draw(scene) {
       for (const line of this.threads) {
         if (line.broken) continue;
-        const count = clamp(Math.ceil(line.length / 5), 3, 56);
+        const count = clamp(Math.ceil(line.length / 11), 2, 36);
         let prev = line.a.p;
-        const alpha = (line.type === 'guide' ? 0.5 : line.type === 'anchor' ? 0.69 : 0.79) * line.tone;
+        const old = line.type === 'fold' || line.type === 'lace';
+        const alpha = (line.type === 'guide' ? 0.38 : line.type === 'anchor' ? 0.6 : old ? 0.72 : 0.77) * line.tone;
+        // Stray fibres split from a cable and rejoin it at the next knot.
+        const fuzzy = (old && line.tone > 0.71) || (line.type === 'anchor' && line.tone > 0.79);
+        let stray = prev;
         for (let i = 1; i <= count; i++) {
           const p = this.point(line, i / count);
-          const r = line.r * 0.65 * (1 - 0.24 * Math.sin((i / count) * Math.PI));
-          const glint = 0.88 + 0.17 * Math.sin(p[0] * 0.051 + p[1] * 0.025 + p[2] * 0.085);
+          const arc = Math.sin((i / count) * Math.PI);
+          const r = line.r * 0.65 * (1 - 0.21 * arc);
+          const glint = 0.84 + 0.32 * Math.sin(p[0] * 0.051 + p[1] * 0.025 + p[2] * 0.085);
           scene.tube(prev, p, r, r, this.color, 8, alpha * glint);
+          if (fuzzy) {
+            const q = [p[0] + arc * (line.tone - 0.85) * 23, p[1] + arc * (1 + line.tone * 2.9), p[2] - arc];
+            scene.tube(stray, q, r * 0.5, r * 0.39, this.color, 8, alpha * 0.68);
+            stray = q;
+          }
           prev = p;
         }
-        if (line.type === 'capture' && line.tone > 0.91)
-          scene.ball(this.point(line, 0.38), 0.79, this.color, 7, 0.73);
+        if ((old || line.type === 'capture') && line.tone > 0.9) {
+          const t = (line.tone - 0.9) * 11 + 0.06;
+          scene.ball(this.point(line, t), 0.4 + t * 0.64, this.color, 7, 0.64);
+          if (old && t > 0.47) scene.ball(this.point(line, t - 0.16), 0.48, this.color, 7, 0.47);
+        }
+        // Wisps anchored to dusty corner knots, tapering into loose ends.
+        if (old && line.tone > 0.84) {
+          const reach = (line.tone - 0.83) * this.scale * 110;
+          for (let k = 0; k < 3; k++) {
+            const a = this.point(line, 0.1 + k * 0.065);
+            const b = [a[0] + reach * Math.sin(line.length + k) * 0.36, a[1] + reach * 0.6, a[2]];
+            const c = [b[0] + reach * 0.12, b[1] + reach * 0.55, b[2] + 1];
+            scene.tube(a, b, 0.21, 0.13, this.color, 8, 0.5);
+            scene.tube(b, c, 0.13, 0.03, this.color, 8, 0.31);
+          }
+        }
       }
       for (const { root, tip, r, life } of this.scraps)
         scene.tube(root.p, tip, r * 0.6, 0.12, this.color, 8, Math.min(0.8, life));
@@ -524,7 +657,7 @@
       this.time = 0;
       this.revision = 0;
       // New layout per visit, repeatable topology on every resize.
-      this.seed = Math.floor(Math.random() * 4294967296);
+      this.seed = settings._layoutSeed ?? Math.floor(Math.random() * 4294967296);
       this.detail = { low: 0, medium: 1, high: 2, extreme: 3 }[settings.webDensity] ?? 1;
       for (const c of String(settings._sceneSeed))
         this.seed = (Math.imul(this.seed, 31) + c.charCodeAt(0)) >>> 0;
@@ -542,6 +675,8 @@
       const mirror = rng() < 0.5;
       settings._firstWeb = this.seed % 10 < 4 ? 1 : 0;
       const patterns = ['orb', 'sheet', 'fan', 'canopy'].slice(0, Math.min(4, detail + 2));
+      patterns.push('corner1', 'corner2');
+      if (detail > 0) patterns.push('corner0', 'corner3');
       this.webs = patterns.map((pattern, i) => {
         const web = new SilkWeb(pattern, w, h, rng, detail, color);
         if (mirror) {
@@ -553,11 +688,7 @@
           for (const step of web.steps) step.links.forEach(flip);
         }
         const old = this.webs[i];
-        web.active = old ? old.active : i === settings._firstWeb;
-        if (this.reducedMotion || settings.spiderEnabled === false) {
-          web.active = true;
-          web.finish();
-        }
+        web.active = old ? old.active : true;
         if (old) {
           while (web.next && web.cursor < old.cursor) web.tie();
           old.threads.forEach((line, j) => {
@@ -565,10 +696,18 @@
           });
           web.cleaned = old.cleaned;
           web.torn = old.torn;
-        }
+        } else if (this.reducedMotion || settings.spiderEnabled === false) web.finish();
+        else web.prepare();
         return web;
       });
       settings._webRoutes = this.webs;
+      this.revision++;
+    }
+
+    setColor(hex) {
+      const rgb = parseInt(hex.slice(1), 16);
+      const color = [(rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255];
+      for (const web of this.webs) web.color = color;
       this.revision++;
     }
 

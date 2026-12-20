@@ -17,6 +17,7 @@
       "js": [
         "content/overlay.js",
         "content/layout-analyzer.js",
+        "content/scene-settings.js",
         "content/scene-3d.js",
         "content/web-renderer.js",
         "content/dust-system.js",

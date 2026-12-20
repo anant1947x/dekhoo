@@ -184,7 +184,7 @@ input:checked + .toggle-slider::before {
 
 .status-detail {
   font-size: 11px;
-  color: #71717a;
+  color: #a1a1aa;
   margin-top: 2px;
 }
 
@@ -276,6 +276,16 @@ input:checked + .toggle-slider::before {
 
 .slider::-webkit-slider-thumb:hover {
   box-shadow: 0 0 12px rgba(167, 139, 250, 0.6);
+}
+
+.toggle-switch:focus-within .toggle-slider, .slider:focus-visible {
+  outline: 2px solid #c4b5fd;
+  outline-offset: 4px;
+}
+
+.slider:disabled {
+  opacity: .4;
+  cursor: default;
 }
 
 .slider-value {

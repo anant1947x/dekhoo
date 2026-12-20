@@ -48,7 +48,7 @@ function normalizeSettings(storedSettings) {
 
   return {
     ...DEFAULT_SETTINGS,
-    ...stored,
+    soundEnabled: stored.soundEnabled !== false,
     inactivityDays: Number.isFinite(inactivity)
       ? Math.max(0, Math.min(90, Math.floor(inactivity)))
       : DEFAULT_SETTINGS.inactivityDays,
@@ -120,24 +120,13 @@ async function setActiveScene(tabId, scene) {
   }
 }
 
-async function clearActiveScene(tabId, hostname = '') {
+async function clearActiveScene(tabId) {
   if (!Number.isInteger(tabId) || !chrome.storage.session) return;
   try {
     const data = await chrome.storage.session.get('activeScenes');
     const scenes = isPlainObject(data.activeScenes) ? data.activeScenes : {};
-    let changed = false;
-    if (hostname) {
-      Object.entries(scenes).forEach(([key, scene]) => {
-        if (scene?.hostname === hostname) {
-          delete scenes[key];
-          changed = true;
-        }
-      });
-    } else if (String(tabId) in scenes) {
-      delete scenes[String(tabId)];
-      changed = true;
-    }
-    if (!changed) return;
+    if (!(String(tabId) in scenes)) return;
+    delete scenes[String(tabId)];
     await chrome.storage.session.set({ activeScenes: scenes });
   } catch {
     // Ignore optional session-state cleanup failures.
@@ -162,9 +151,16 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
-chrome.tabs.onRemoved.addListener(tabId => {
-  clearActiveScene(tabId);
-});
+// Serialize read-modify-write pairs. Rapid slider changes and simultaneous
+// page loads should not overwrite another tab's last successful change.
+let pending = Promise.resolve();
+function enqueue(operation) {
+  const result = pending.then(operation);
+  pending = result.catch(() => {});
+  return result;
+}
+
+chrome.tabs.onRemoved.addListener(tabId => enqueue(() => clearActiveScene(tabId)));
 
 // ── Visit Tracking ────────────────────────────────────────────
 // Content scripts explicitly opt into recording a completed page visit via
@@ -175,7 +171,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
 // ── Message Handling ──────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  handleMessage(message, sender)
+  enqueue(() => handleMessage(message, sender))
     .then(sendResponse)
     .catch(error => {
       // A rejected storage/tab call should not leave popup or content-script
@@ -215,9 +211,11 @@ async function handleMessage(message, sender) {
       // newly opened stale site render its effects even though the visit is
       // immediately recorded for subsequent page loads.
       const now = Date.now();
-      const storedLastVisit = Number(history[hostname]);
+      const previous = await getActiveScene(tabId, hostname);
+      const samePage = previous && !payload.recordVisit;
+      const storedLastVisit = Number(samePage ? previous.lastVisit : history[hostname]);
       const hasPriorVisit = Number.isFinite(storedLastVisit) && storedLastVisit > 0;
-      const elapsedMs = hasPriorVisit ? Math.max(0, now - storedLastVisit) : 0;
+      const elapsedMs = hasPriorVisit ? Math.max(0, (samePage ? previous.createdAt : now) - storedLastVisit) : 0;
       const daysSinceVisit = Math.floor(elapsedMs / DAY_MS);
       const isStale = hasPriorVisit
         ? elapsedMs >= settings.inactivityDays * DAY_MS
@@ -228,48 +226,25 @@ async function handleMessage(message, sender) {
         reason = 'disabled';
       } else if (settings.enabledSites[hostname] === false) {
         reason = 'site_disabled';
+      } else if (samePage && previous.cleaned) {
+        reason = 'fresh';
       } else if (!hasPriorVisit) {
         reason = isStale ? 'stale' : 'first_visit';
       } else {
         reason = isStale ? 'stale' : 'fresh';
       }
 
-      // A stale page records its fresh visit immediately after this check.
-      // Keep the tab-scoped scene state so reopening the popup during that
-      // same dusty page view still offers "Clean Now".
-      const activeScene = await getActiveScene(tabId, hostname);
-      if (reason !== 'disabled' && reason !== 'site_disabled' && activeScene) {
-        return {
-          active: true,
-          isStale: true,
-          daysSinceVisit: Number(activeScene.daysSinceVisit) || 0,
-          lastVisit: Number(activeScene.lastVisit) || null,
-          threshold: settings.inactivityDays,
-          settings,
-          reason: 'stale',
-          sceneActive: true
-        };
-      }
-
-      // Only the content-script page-load path opts into this write. It is
-      // intentionally after the calculations above so the response reflects
-      // the prior visit, not the timestamp we are about to save.
-      if (payload.recordVisit === true && !activeScene) {
+      // Preserve the original age even for a fresh or disabled page. If the
+      // threshold changes, re-evaluate that visit instead of today's write.
+      if (payload.recordVisit === true) {
         history[hostname] = now;
         await chrome.storage.local.set({ visitHistory: history });
-        if (reason === 'stale') {
-          await setActiveScene(tabId, {
-            hostname,
-            daysSinceVisit,
-            lastVisit: hasPriorVisit ? storedLastVisit : null,
-            createdAt: now
-          });
-        }
+        await setActiveScene(tabId, { hostname, lastVisit: hasPriorVisit ? storedLastVisit : null, createdAt: now });
       }
 
       return {
         active: reason === 'stale',
-        isStale,
+        isStale: reason === 'stale',
         daysSinceVisit,
         lastVisit: hasPriorVisit ? storedLastVisit : null,
         threshold: settings.inactivityDays,
@@ -286,7 +261,9 @@ async function handleMessage(message, sender) {
       const history = isPlainObject(data.visitHistory) ? data.visitHistory : {};
       history[hostname] = Date.now();
       await chrome.storage.local.set({ visitHistory: history });
-      await clearActiveScene(getTabId(payload, sender), hostname);
+      await setActiveScene(getTabId(payload, sender), {
+        hostname, lastVisit: history[hostname], createdAt: history[hostname], cleaned: true
+      });
       return { success: true };
     }
 
@@ -334,20 +311,21 @@ async function handleMessage(message, sender) {
     }
 
     case 'CLEAR_HISTORY': {
+      await chrome.storage.session?.remove('activeScenes');
       await chrome.storage.local.set({ visitHistory: {} });
       return { success: true };
     }
 
     case 'TRIGGER_CLEAN': {
       // Send message to the content script of the specified tab
-      if (payload.tabId) {
+      if (Number.isInteger(payload.tabId)) {
         try {
-          await chrome.tabs.sendMessage(payload.tabId, { type: 'FORCE_CLEAN' });
+          return await chrome.tabs.sendMessage(payload.tabId, { type: 'FORCE_CLEAN' }) || { success: false };
         } catch (e) {
           // Tab might not have content script
         }
       }
-      return { success: true };
+      return { success: false };
     }
 
     default:

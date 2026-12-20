@@ -7,7 +7,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   let currentSettings = null;
   let allSites = [];
-  let previewCtx = null;
+  let preview = null;
   let previewAnimId = null;
 
   // ── Navigation ──────────────────────────────────────────
@@ -26,11 +26,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       item.classList.add('active');
       document.getElementById(sectionId).classList.add('active');
 
-      // Initialize preview when Visual section becomes visible
-      if (sectionId === 'visual' && !previewCtx) {
-        // Small delay to let the section render with proper dimensions
-        requestAnimationFrame(() => initPreview());
-      }
+      if (sectionId === 'visual') updatePreview();
+      else stopPreview();
+      if (sectionId === 'sites') loadSites();
     });
   });
 
@@ -38,7 +36,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const response = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
   currentSettings = response.settings;
+  for (const control of document.querySelectorAll('.setting-row input')) {
+    const title = control.closest('.setting-row').querySelector('h3')?.textContent;
+    if (title && !control.hasAttribute('aria-label')) control.setAttribute('aria-label', title);
+  }
   applySettings(currentSettings);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.settings?.newValue) {
+      currentSettings = changes.settings.newValue;
+      applySettings(currentSettings);
+      updatePreview();
+    }
+    if (document.querySelector('#sites.active') && (changes.settings || changes.visitHistory)) loadSites();
+  });
 
   // Load sites
   loadSites();
@@ -83,6 +94,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const dusterCards = document.querySelectorAll('#opt-duster-style .duster-card');
     dusterCards.forEach(card => {
       card.classList.toggle('active', card.dataset.value === s.dusterStyle);
+      card.setAttribute('aria-pressed', String(card.dataset.value === s.dusterStyle));
     });
 
     document.getElementById('opt-sound-enabled').checked = s.soundEnabled;
@@ -91,6 +103,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateSliderFill(volSlider);
 
     // Update volume row visibility
+    volSlider.disabled = !s.soundEnabled;
     document.getElementById('volume-row').style.opacity = s.soundEnabled ? '1' : '0.4';
   }
 
@@ -98,6 +111,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btns = document.querySelectorAll(`#${groupId} .option-btn`);
     btns.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.value === value);
+      btn.setAttribute('aria-pressed', String(btn.dataset.value === value));
     });
   }
 
@@ -183,6 +197,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Duster style cards
   const dusterCards = document.querySelectorAll('#opt-duster-style .duster-card');
   dusterCards.forEach(card => {
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        card.click();
+      }
+    });
     card.addEventListener('click', () => {
       dusterCards.forEach(c => c.classList.remove('active'));
       card.classList.add('active');
@@ -193,15 +215,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Color pickers
   document.getElementById('opt-web-color').addEventListener('input', (e) => {
     document.getElementById('web-color-label').textContent = e.target.value;
-    save({ webColor: e.target.value });
-    updatePreview();
   });
+  document.getElementById('opt-web-color').addEventListener('change', e => save({ webColor: e.target.value }));
 
   document.getElementById('opt-dust-color').addEventListener('input', (e) => {
     document.getElementById('dust-color-label').textContent = e.target.value;
-    save({ particleColor: e.target.value });
-    updatePreview();
   });
+  document.getElementById('opt-dust-color').addEventListener('change', e => save({ particleColor: e.target.value }));
 
   // Sound
   document.getElementById('opt-sound-enabled').addEventListener('change', (e) => {
@@ -220,7 +240,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function loadSites() {
     const response = await chrome.runtime.sendMessage({ type: 'GET_ALL_SITES' });
     allSites = response.sites || [];
-    renderSitesTable(allSites);
+    const query = document.getElementById('site-search').value.toLowerCase();
+    renderSitesTable(allSites.filter(s => s.hostname.includes(query)));
   }
 
   function renderSitesTable(sites) {
@@ -239,7 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <td><span class="stale-badge ${site.isStale ? 'stale' : 'fresh'}">${site.isStale ? '🕸️ Dusty' : '✅ Fresh'}</span></td>
         <td>
           <label class="toggle-switch" style="width:36px;height:20px;">
-            <input type="checkbox" class="site-toggle" data-hostname="${site.hostname}" ${site.enabled ? 'checked' : ''}>
+            <input type="checkbox" class="site-toggle" data-hostname="${site.hostname}" aria-label="Enable on ${site.hostname}" ${site.enabled ? 'checked' : ''}>
             <span class="toggle-slider" style="border-radius:20px;"></span>
           </label>
         </td>
@@ -314,7 +335,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         payload: imported
       });
 
-      currentSettings = response?.settings || { ...currentSettings, ...imported };
+      if (!response?.settings) throw new Error('Could not save settings');
+      currentSettings = response.settings;
       applySettings(currentSettings);
       showToast('Settings imported successfully!');
     } catch (err) {
@@ -350,8 +372,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       type: 'UPDATE_SETTINGS',
       payload: partial
     });
-    currentSettings = response?.settings || { ...currentSettings, ...partial };
-    updatePreview();
+    if (!response?.settings) {
+      applySettings(currentSettings);
+      showToast('Could not save settings');
+    }
   }
 
   // ── Slider Fill ─────────────────────────────────────────
@@ -378,230 +402,65 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // ── Live Preview Canvas ─────────────────────────────────
 
-  function initPreview() {
-    const canvas = document.getElementById('preview-canvas');
-    if (!canvas) return;
+  // Use the same simulation as the content script and scale it to fit.
+  const container = document.querySelector('.preview-container');
+  const canvas = document.getElementById('preview-canvas');
+  const replay = document.getElementById('replay');
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-    const rect = canvas.parentElement.getBoundingClientRect();
-    // Don't init if the section is hidden (0 dimensions)
-    if (rect.width === 0 || rect.height === 0) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    previewCtx = canvas.getContext('2d');
-    previewCtx.scale(dpr, dpr);
-
-    startPreviewLoop(rect.width, rect.height);
+  function stopPreview() {
+    cancelAnimationFrame(previewAnimId);
+    if (!preview) return;
+    preview.scene.dispose();
+    preview.scene.canvas.remove();
+    preview = null;
   }
 
-  function startPreviewLoop(w, h) {
-    const particles = [];
-    const webStrands = [];
-    let time = 0;
-
-    // Generate preview particles
-    function regenParticles() {
-      particles.length = 0;
-      const counts = { low: 15, medium: 30, high: 50 };
-      const count = counts[currentSettings.dustIntensity] || 30;
-      for (let i = 0; i < count; i++) {
-        particles.push({
-          x: Math.random() * w,
-          y: Math.random() * h,
-          size: 1 + Math.random() * 2,
-          opacity: 0.2 + Math.random() * 0.4,
-          vy: 0.1 + Math.random() * 0.3,
-          wobblePhase: Math.random() * Math.PI * 2,
-          wobbleSpeed: 0.5 + Math.random() * 1.5
-        });
-      }
-    }
-
-    // Generate preview web strands
-    function regenWebs() {
-      webStrands.length = 0;
-      const configs = {
-        low: { corners: 2, clusters: 1, strands: 2 },
-        medium: { corners: 3, clusters: 2, strands: 4 },
-        high: { corners: 3, clusters: 3, strands: 6 },
-        extreme: { corners: 4, clusters: 4, strands: 9 }
-      };
-      const config = configs[currentSettings.webDensity] || configs.medium;
-      const size = Math.min(w, h) * 0.23;
-      const corners = [
-        { x: 0, y: 0, start: 0, end: Math.PI / 2 },
-        { x: w, y: 0, start: Math.PI / 2, end: Math.PI },
-        { x: 0, y: h, start: -Math.PI / 2, end: 0 },
-        { x: w, y: h, start: Math.PI, end: Math.PI * 1.5 }
-      ].sort(() => Math.random() - 0.5);
-
-      corners.slice(0, config.corners).forEach(corner => {
-        webStrands.push({
-          type: 'corner',
-          ...corner,
-          size: size * (0.78 + Math.random() * 0.35),
-          swayPhase: Math.random() * Math.PI * 2
-        });
-      });
-
-      for (let i = 0; i < config.clusters; i++) {
-        webStrands.push({
-          type: 'cluster',
-          x: w * (0.08 + Math.random() * 0.84),
-          y: Math.random() > 0.5 ? 0 : h,
-          size: size * (0.35 + Math.random() * 0.32),
-          swayPhase: Math.random() * Math.PI * 2
-        });
-      }
-
-      for (let i = 0; i < config.strands; i++) {
-        const y = h * (0.08 + Math.random() * 0.84);
-        webStrands.push({
-          type: 'strand',
-          x1: -10,
-          y1: y + (Math.random() - 0.5) * 16,
-          x2: w + 10,
-          y2: y + (Math.random() - 0.5) * 26,
-          midY: 12 + Math.random() * 26,
-          dual: i === 0 || i % 3 === 1,
-          swayPhase: Math.random() * Math.PI * 2
-        });
-      }
-    }
-
-    regenParticles();
-    regenWebs();
-
-    // Store regen functions for updates
-    window.__previewRegen = () => { regenParticles(); regenWebs(); };
-
-    function draw() {
-      time += 0.016;
-      const ctx = previewCtx;
+  function updatePreview(withIntro = false) {
+    stopPreview();
+    if (!container.clientWidth || document.hidden || !currentSettings) return;
+    const settings = window.__spiderSceneSettings(currentSettings, { isDark: true });
+    settings._skipIntro = !withIntro;
+    settings._layoutSeed = 19;
+    settings._preview = true;
+    const w = Math.min(1000, container.clientWidth * 1.5), h = w * container.clientHeight / container.clientWidth;
+    container.style.background = settings._adaptiveColors.isDark ? '#10161c' : '#e8e6e0';
+    replay.disabled = motion.matches || !settings.spiderEnabled;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const webs = new window.__spiderWebRenderer(settings);
+    const spiders = new window.__spiderSpiderRenderer(settings);
+    const dust = new window.__spiderDustSystem(settings);
+    const scene = new window.__spiderScene3D({ container }, webs, spiders, dust);
+    dust.flatDust = !scene.gl;
+    preview = { scene, spiders, w, h };
+    for (const renderer of [dust, webs, spiders, scene]) renderer.onResize(w, h);
+    let last = performance.now();
+    function draw(now) {
+      const elapsed = Math.max(0, (now - last) / 1000) * settings.animationSpeed;
+      const dt = Math.min(0.1, elapsed);
+      last = now;
       ctx.clearRect(0, 0, w, h);
-
-      // Draw webs
-      const webRgb = hexToRgb(currentSettings.webColor || '#e0e0e0');
-
-      for (const strand of webStrands) {
-        const sway = Math.sin(time * 0.8 + strand.swayPhase) * 1.5;
-
-        if (strand.type === 'corner') {
-          const spokes = 7;
-          ctx.strokeStyle = 'rgba(' + webRgb.r + ',' + webRgb.g + ',' + webRgb.b + ',0.42)';
-          ctx.lineWidth = 0.7;
-          for (let i = 0; i < spokes; i++) {
-            const angle = strand.start + (strand.end - strand.start) * (i / (spokes - 1));
-            ctx.beginPath();
-            ctx.moveTo(strand.x, strand.y);
-            ctx.lineTo(
-              strand.x + Math.cos(angle) * strand.size + sway,
-              strand.y + Math.sin(angle) * strand.size
-            );
-            ctx.stroke();
-          }
-          for (let ring = 1; ring < 5; ring++) {
-            ctx.beginPath();
-            const radius = strand.size * ring / 5;
-            for (let step = 0; step <= spokes; step++) {
-              const angle = strand.start + (strand.end - strand.start) * (step / spokes);
-              const x = strand.x + Math.cos(angle) * radius + sway;
-              const y = strand.y + Math.sin(angle) * radius;
-              if (step === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            }
-            ctx.strokeStyle = 'rgba(' + webRgb.r + ',' + webRgb.g + ',' + webRgb.b + ',0.24)';
-            ctx.lineWidth = 0.45;
-            ctx.stroke();
-          }
-        } else if (strand.type === 'cluster') {
-          ctx.save();
-          ctx.translate(strand.x + sway, strand.y);
-          ctx.strokeStyle = 'rgba(' + webRgb.r + ',' + webRgb.g + ',' + webRgb.b + ',0.29)';
-          ctx.lineWidth = 0.6;
-          for (let i = 0; i < 5; i++) {
-            ctx.beginPath();
-            ctx.ellipse(0, (i - 2) * 3, strand.size, strand.size * (0.2 + i * 0.04), i * 0.36, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-          ctx.restore();
-        } else if (strand.type === 'spoke') {
-          ctx.beginPath();
-          ctx.moveTo(strand.x1, strand.y1);
-          ctx.lineTo(strand.x2 + sway, strand.y2 + sway * 0.5);
-          ctx.strokeStyle = `rgba(${webRgb.r},${webRgb.g},${webRgb.b},0.3)`;
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-        } else if (strand.type === 'spiral') {
-          ctx.beginPath();
-          ctx.moveTo(strand.points[0].x + sway, strand.points[0].y);
-          for (let i = 1; i < strand.points.length; i++) {
-            ctx.lineTo(strand.points[i].x + sway, strand.points[i].y + sway * 0.3);
-          }
-          ctx.strokeStyle = `rgba(${webRgb.r},${webRgb.g},${webRgb.b},0.2)`;
-          ctx.lineWidth = 0.5;
-          ctx.stroke();
-        } else if (strand.type === 'strand') {
-          ctx.beginPath();
-          ctx.moveTo(strand.x1, strand.y1);
-          ctx.quadraticCurveTo(
-            (strand.x1 + strand.x2) / 2 + sway,
-            (strand.y1 + strand.y2) / 2 + strand.midY + sway,
-            strand.x2, strand.y2
-          );
-          ctx.strokeStyle = `rgba(${webRgb.r},${webRgb.g},${webRgb.b},0.2)`;
-          ctx.lineWidth = 0.6;
-          ctx.stroke();
-          if (strand.dual) {
-            ctx.beginPath();
-            ctx.moveTo(strand.x1, strand.y1 + 4);
-            ctx.quadraticCurveTo(
-              (strand.x1 + strand.x2) / 2 + sway + 5,
-              (strand.y1 + strand.y2) / 2 + strand.midY + sway + 4,
-              strand.x2, strand.y2 + 4
-            );
-            ctx.strokeStyle = 'rgba(' + webRgb.r + ',' + webRgb.g + ',' + webRgb.b + ',0.14)';
-            ctx.stroke();
-          }
-        }
-      }
-
-      // Draw dust
-      const dustRgb = hexToRgb(currentSettings.particleColor || '#b8b8b8');
-
-      for (const p of particles) {
-        const wobble = Math.sin(time * p.wobbleSpeed + p.wobblePhase) * 0.5;
-        p.x += wobble * 0.3;
-        p.y += p.vy;
-
-        if (p.y > h + 5) { p.y = -5; p.x = Math.random() * w; }
-
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${dustRgb.r},${dustRgb.g},${dustRgb.b},${p.opacity})`;
-        ctx.fill();
-      }
-
-      previewAnimId = requestAnimationFrame(draw);
+      dust.update(dt);
+      dust.render(ctx, w, h);
+      webs.update(dt);
+      spiders.update(spiders.intro ? Math.min(0.5, elapsed) : dt);
+      scene.render();
+      if (!motion.matches) previewAnimId = requestAnimationFrame(draw);
     }
-
-    if (previewAnimId) cancelAnimationFrame(previewAnimId);
-    draw();
+    draw(last);
   }
 
-  function updatePreview() {
-    if (window.__previewRegen) {
-      window.__previewRegen();
-    }
-  }
-
-  function hexToRgb(hex) {
-    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-    return result ? {
-      r: parseInt(result[1], 16),
-      g: parseInt(result[2], 16),
-      b: parseInt(result[3], 16)
-    } : { r: 200, g: 200, b: 200 };
-  }
+  replay.addEventListener('click', () => updatePreview(true));
+  container.addEventListener('pointerdown', event => {
+    if (!preview) return;
+    const { spiders, w, h } = preview;
+    const rect = container.getBoundingClientRect();
+    spiders.tap((event.clientX - rect.left) * w / rect.width,
+      (event.clientY - rect.top) * h / rect.height, event.timeStamp);
+  });
+  document.addEventListener('visibilitychange', () => updatePreview());
+  motion.addEventListener('change', () => updatePreview());
+  new ResizeObserver(() => updatePreview()).observe(container);
 });

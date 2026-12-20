@@ -47,7 +47,7 @@
     return length > limit ? add(origin, mul(offset, limit / length)) : point;
   }
   const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  const atContact = (grip) => (grip.web ? grip.web.point(grip.thread, grip.t) : grip.p);
+  const atContact = (grip) => grip.web.point(grip.thread, grip.t);
   const traits = [
     { name: 'orb-weaver', scale: 1, pace: 1 },
     { name: 'widow', scale: 0.641, pace: 0.84 },
@@ -72,380 +72,446 @@
       const chosen = Math.round(Number(this.settings.spiderCount));
       return chosen > 0
         ? Math.min(6, chosen)
-        : { low: 2, medium: 3, high: 3, extreme: 4 }[this.settings.webDensity] || 3;
+        : { low: 2, medium: 3, high: 4, extreme: 5 }[this.settings.webDensity] || 3;
+    }
+
+    syncCount() {
+      const count = this.getDensityConfig();
+      if (!count) {
+        this.spiders = [];
+        this.arrived = 0;
+        this.fly = this.intro = null;
+        for (const web of this.webs) web.finish();
+        return;
+      }
+      if (this.intro || this.cleaning) return;
+      this.spiders.length = Math.min(count, this.spiders.length);
+      this.arrived = this.spiders.length;
+      if (this.fly?.hunter && !this.spiders.includes(this.fly.hunter)) this.fly = null;
+      while (this.arrived < count) this._spawn();
     }
 
     onResize(w, h) {
-      const sx = w / (this.width || w),
-        sy = h / (this.height || h);
+      const first = !this.webs;
+      const sx = w / (this.width || w), sy = h / (this.height || h);
       this.width = w;
       this.height = h;
       this.webs = this.settings._webRoutes;
       this.span = Math.min(282, Math.min(w, h) * 0.47, Math.max(192, Math.min(w, h) * 0.32));
       this.fly = null;
+      if (first && this.getDensityConfig() && !this.reducedMotion && !this.settings._skipIntro) {
+        this.intro = this._animal(-1, 0, traits[0]);
+        this.intro.state = 'descend';
+      }
+      if (this.intro) {
+        this._fit(this.intro);
+        this._introPose(0);
+        return;
+      }
       for (const s of this.spiders) {
-        s.p[0] *= sx;
-        s.p[1] *= sy;
-        s.task = null;
-        s.resume = s.work !== undefined;
-        s.entry = null;
-        s.v = [0, 0, 0];
-        s.state = s.fleeing ? 'flee' : 'rest';
         this._fit(s);
+        s.p = [s.p[0] * sx, s.p[1] * sy, s.p[2]];
+        s.task = s.entry = s.jump = s.path = null;
+        s.stitch = false;
+        s.display = s.stretch = 0;
+        s.v = [0, 0, 0];
+        if (!s.fleeing) {
+          const web = this.webs[s.home];
+          s.support = web.grip(s.p, w + h);
+          if (s.support) s.p = atContact(s.support);
+          else this._escape(s);
+        }
+        s.state = s.fleeing ? 'flee' : 'rest';
         this._pose(s);
       }
-      if (!this.arrived && !this.cleaning && this.getDensityConfig()) {
+      if (!this.arrived && !this.cleaning && !this.brushed && this.getDensityConfig()) {
         this._spawn();
-        if (this.reducedMotion) while (this.arrived < this.getDensityConfig()) this._spawn();
+        if (this.reducedMotion || this.settings._skipIntro)
+          while (this.arrived < this.getDensityConfig()) this._spawn();
       }
     }
 
     _fit(s) {
-      s.size = this.span * s.build;
+      s.size = s.id < 0 ? Math.min(740, Math.min(this.width, this.height) * 0.88) : this.span * s.build;
       s.unit = s.size / 256;
       s.stride = 56 * s.unit;
       s.mass = (s.size / 160) ** 2;
       s.feet = Array.from({ length: 8 }, () => ({}));
     }
 
+    _animal(id, home, species) {
+      return {
+        id, home, traits: species, widow: species.name === 'widow', wolf: species.name === 'wolf',
+        build: id === 0 ? 0.955 : Math.min(0.69, species.scale) * (0.964 + 0.066 * Math.random()),
+        nextPause: this.time + 6 + Math.random() * 6,
+        seed: Math.random() * 1e5,
+        pace: species.pace * (0.91 + 0.19 * Math.random()),
+        v: [0, 0, 0], angle: Math.PI / 2, phase: 0, time: 0, state: 'rest',
+        contactDelay: 0, task: null, lift: 0, bank: 0, turn: 0, rest: 0.22
+      };
+    }
+
+    _introPose(dt) {
+      const s = this.intro;
+      s.time += dt;
+      const t = s.time;
+      const down = clamp(t / 1.56, 0, 1);
+      const up = clamp((t - (s.retreatAt ?? 2.78)) / 1.13, 0, 1);
+      const travel = down * down * (3 - 2 * down) * (1 - up * up);
+      const sway = Math.sin(t * 3.5) * Math.exp(-t * 0.46);
+      const bob = Math.sin((t - 1.56) * 12) * Math.exp(-Math.abs(t - 1.56) * 4);
+      s.angle = Math.PI / 2 + 0.14 * sway + 0.22 * Math.sin(4.5 * t) * travel;
+      s.phase = (t * 0.43 + up * 2.2) % 1;
+      s.state = up ? 'ascend' : down < 1 ? 'descend' : 'sense';
+      s.p = [this.width * 0.49 + s.size * 0.085 * sway,
+        -0.62 * s.size * (1 - travel) + this.height * 0.454 * travel + bob * s.size * 0.044,
+        s.size * 0.12];
+      s.anchor = [this.width * 0.49, -12, 0];
+      this._pose(s, dt, false);
+      if (up === 1) {
+        this.intro = null;
+        this.nextArrival = this.time + 0.14;
+      }
+    }
+
     _spawn() {
       const id = this.arrived++;
       const first = this.settings._firstWeb;
       const home = id < 2 ? (id === 0 ? first : 1 - first) : id % this.webs.length;
-      const species = traits[id < 2 ? home : id % 3];
       const web = this.webs[home];
-      const start = web.hub.p.slice();
-      if (id > 0) {
-        const entry = [
-          [0.78, 0.22],
-          [0.43, 0.78],
-          [0.12, 0.68],
-          [0.55, 0.22],
-          [0.83, 0.74]
-        ][id - 1];
-        start[0] =
-          id === 1 ? web.hub.p[0] : this.width * clamp(entry[0] + (Math.random() - 0.5) * 0.22, 0.14, 0.86);
-        start[1] = entry[1] * this.height;
-        start[2] = 0;
-      }
-      const s = {
-        id,
-        home,
-        traits: species,
-        widow: species.name === 'widow',
-        wolf: species.name === 'wolf',
-        build:
-          id === 0 ? 0.955 : (species.scale === 1 ? 0.69 : species.scale) * (0.964 + 0.066 * Math.random()),
-        nextPause: this.time + 8 + Math.random() * 11,
-        seed: Math.random() * 1e5,
-        pace: species.pace * (0.91 + 0.19 * Math.random()),
-        p: start,
-        v: [0, 0, 0],
-        angle: id ? Math.PI * 0.8 : 0.3,
-        phase: 0,
-        time: 0,
-        state: 'rest',
-        contactDelay: 0,
-        task: null,
-        lift: 0,
-        bank: 0,
-        turn: 0,
-        rest: id === 0 ? 0.52 : 0.16
-      };
+      const s = this._animal(id, home, traits[id < 2 ? home : id % 3]);
       this._fit(s);
-      if (id > 0 && !this.reducedMotion) {
-        // Enter from the edge at full scale, trailing a safety line on the descent.
-        const top = id % 2 === 1;
-        const target = s.p.slice();
-        s.p[1] = top ? -s.size * 0.46 : this.height + s.size * 0.46;
-        s.angle = top ? Math.PI / 2 : -Math.PI / 2;
-        s.entry = target;
+      if (web.next && !this.spiders.some(other => other.work === home)) s.work = home;
+      s.support = web.knot(s.work === undefined ? web.hub : web.last);
+      if (this.spiders.some(other => other.home === home)) {
+        s.support = this._destination(s, web, web.hub.p, true) || s.support;
+      }
+      if (!s.support) return;
+      s.p = atContact(s.support);
+      const bottom = s.p[1] > this.height * 0.65;
+      s.angle = bottom ? -Math.PI / 2 : Math.PI / 2;
+      if (!this.reducedMotion && !this.settings._skipIntro) {
+        const y = bottom ? this.height + s.size * 0.5 : -s.size * 0.5;
+        s.entry = { start: [s.p[0], y, 0], duration: 0.7 + Math.abs(s.p[1] - y) / 690 };
+        s.p = s.entry.start.slice();
+        s.anchor = [s.p[0], bottom ? this.height + 4 : -4, 0];
       }
       this.spiders.push(s);
-      if (id < 2 && !web.cleaned) {
-        s.work = home;
-        s.resume = id > 0;
-      }
       this._pose(s);
-      this.nextArrival = this.time + 7 + Math.random() * 2.8;
+      this.nextArrival = this.time + 0.76 + Math.random() * 0.39;
     }
 
-    _inside(s, p) {
-      const m = s.size * (s.work !== undefined || this.fly?.hunter === s ? 0.32 : 0.478);
-      const x = clamp(p[0], m, this.width - m);
-      const bottom = x > this.width - 265 ? Math.min(this.height * 0.18, 86) : 0;
-      return [x, clamp(p[1], m, this.height - m - bottom), p[2] || 0];
-    }
-
-    _task(s, kind, target, seconds) {
-      s.task = { kind, target, until: this.time + seconds };
+    _task(s, kind, target, seconds, grip = null) {
+      s.task = { kind, target, until: this.time + seconds, seconds, grip };
+      s.path = null;
       s.rest = 0;
     }
 
-    _wander(s) {
-      const silk = this.webs[s.home];
-      const routes =
-        silk.active && !silk.cleaned
-          ? silk.threads.filter((l) => !l.broken && !l.a.pinned && !l.b.pinned)
-          : [];
-      // Scout several destinations and prefer free space to clustering.
-      let target,
-        best = -Infinity;
-      const patrol = routes.length && Math.random() < (s.wolf ? 0.21 : 0.58);
-      for (let i = 0; i < 4; i++) {
-        const angle = Math.random() * TAU;
-        const move = patrol
-          ? silk.point(routes[Math.floor(Math.random() * routes.length)], Math.random())
-          : add(s.p, mul([Math.cos(angle), Math.sin(angle), 0], s.size * (0.6 + Math.random() * 1.75)));
-        const p = this._inside(s, move);
-        let space = Math.min(s.size, distance(p, s.p));
-        for (const other of this.spiders) {
-          if (other !== s) space = Math.min(space, distance(p, other.p) - other.size * 0.32);
-        }
-        const score = space + Math.random() * s.size * 0.3;
+    // Pick a point on an actual strand. A retreat maximizes distance from
+    // the disturbance, a patrol favors a new place within the same web.
+    _destination(s, web, origin, away) {
+      let best = -Infinity, grip;
+      const near = s.p || origin;
+      for (const thread of web.threads) {
+        if (thread.broken || thread.type === 'guide') continue;
+        const t = 0.18 + Math.random() * 0.64;
+        const p = web.point(thread, t);
+        const edge = Math.min(p[0], this.width - p[0], p[1], this.height - p[1]);
+        if (edge < s.size * 0.18) continue;
+        const range = distance(p, near);
+        const score = (away ? distance(p, origin) - range * 0.55 : -Math.abs(range - s.size * 0.78))
+          + Math.random() * s.size * 0.28 + Math.min(edge, s.size * 0.38) * 0.7;
         if (score > best) {
-          target = p;
+          grip = { thread, web, t };
           best = score;
         }
       }
-      this._task(s, patrol ? 'patrol' : 'explore', target, 2.6 + Math.random() * 2.6);
+      return grip;
+    }
+
+    _wander(s) {
+      let web = s.support.web;
+      const explore = !this.brushed && Math.random() < (s.wolf ? 0.6 : 0.29);
+      if (explore) {
+        const others = this.webs.filter(w => w !== web && w.active && !w.cleaned);
+        others.sort((a, b) => distance(a.hub.p, s.p) - distance(b.hub.p, s.p));
+        web = others[Math.floor(Math.random() * Math.min(3, others.length))] || web;
+      }
+      const dest = this._destination(s, web, s.p, false);
+      if (dest) this._task(s, explore ? 'explore' : 'patrol', atContact(dest), 5, dest);
+      else s.rest = 1;
+    }
+
+    _retreat(s, p, kind) {
+      const web = s.support.web;
+      // The first move should lead away from the tap, even when the
+      // shortest path to a distant hiding spot doubles back via the hub.
+      const { thread, t } = s.support;
+      const choices = [0, 1].map(end => ({
+        web, thread, t: t + clamp(end - t, -s.size * 0.8 / thread.length, s.size * 0.8 / thread.length)
+      }));
+      const escape = choices.sort((a, b) => distance(atContact(b), p) - distance(atContact(a), p))[0];
+      const dest = distance(atContact(escape), p) > distance(s.p, p) + s.size * 0.35
+        ? escape : this._destination(s, web, p, true);
+      if (dest) this._task(s, kind, p, 1.1, dest);
+      else {
+        s.task = null;
+        s.rest = 0.35;
+      }
+    }
+
+    tap(x, y, stamp) {
+      if (this.reducedMotion || this.cleaning) return;
+      if (this.intro) {
+        this.intro.retreatAt ??= Math.min(2.78, this.intro.time);
+        return;
+      }
+      const p = [x, y, 0];
+      const double = this.lastTap && stamp - this.lastTap.stamp < 420 && distance(p, this.lastTap.p) < 52;
+      const prior = this.lastTap?.nearest;
+      const nearby = this.spiders.filter(s => !s.fleeing && !s.entry && !s.jump)
+        .sort((a, b) => distance(p, a.p) - distance(p, b.p));
+      const nearest = double && nearby.includes(prior) ? prior : nearby[0];
+      this.lastTap = double ? null : { stamp, p, nearest };
+      for (const s of nearby) {
+        if (s !== nearest && distance(p, s.p) > s.size * 1.5) continue;
+        s.support.web.pluck(s.p, 115);
+        s.contactDelay = 1.4;
+        if (double && s === nearest) this._task(s, 'strike', p, 0.72);
+        else this._retreat(s, p, 'startle');
+      }
     }
 
     _pause(s) {
       s.nextPause = this.time + 9 + Math.random() * 16;
-      const web = this.webs.find((w) => w.active && !w.cleaned && w.grip(s.p, s.size * 0.24));
+      const web = s.support.web;
       const choice = Math.random();
-      const kind = web && choice < 0.44 ? 'pluck' : choice < 0.77 ? 'groom' : 'sense';
+      const kind = choice < 0.44 ? 'pluck' : choice < 0.77 ? 'groom' : 'sense';
       const seconds = 1.1 + Math.random() * 1.6;
       this._task(s, kind, s.p.slice(), seconds);
       s.task.leg = Math.random() < 0.5 ? 0 : 4;
-      s.task.seconds = seconds;
       if (kind === 'pluck') web.pluck(s.p, 46 + Math.random() * 43);
     }
 
     _goal(s) {
-      if (s.fleeing) return s.exit;
-      if (s.entry) {
-        if (distance(s.p, s.entry) > s.size * 0.055) {
-          s.state = 'enter';
-          return s.entry;
-        }
-        s.entry = null;
-      }
-      // Interrupt construction only at a knot, never halfway through a line.
-      if (!s.task && this.time >= s.nextPause && (s.work === undefined || s.rest > 0)) this._pause(s);
       const task = s.task;
       if (task) {
         const hunting = ['hunt', 'wrap', 'feed'].includes(task.kind);
-        if (hunting && this.fly?.hunter !== s) s.task = null;
+        if ((hunting && this.fly?.hunter !== s) || task.grip?.thread.broken) s.task = null;
         else if (this.time >= task.until) {
           if (task.kind === 'wrap') {
             this.fly.wrap = 1;
             this._task(s, 'feed', s.p.slice(), 2.3);
+          } else if (task.kind === 'threat' || task.kind === 'strike') {
+            this._retreat(s, task.target, 'yield');
           } else {
             if (task.kind === 'feed') this.fly = null;
             s.task = null;
-            s.rest = task.kind === 'explore' ? 1.2 + Math.random() * 2 : 0.39;
+            s.rest = 0.39;
           }
         }
       }
       if (s.task) {
         s.state = s.task.kind;
-        if (s.state === 'hunt') return this.fly.p;
-        if (['wrap', 'feed', 'groom', 'sense', 'pluck'].includes(s.state)) return null;
-        return this._inside(s, s.task.target);
+        if (s.state === 'hunt') return { web: this.fly.web, thread: this.fly.line, t: this.fly.t };
+        return s.task.grip;
+      }
+      if (this.time >= s.nextPause) {
+        this._pause(s);
+        s.state = s.task.kind;
+        return null;
       }
       if (s.rest > 0) {
         s.state = 'rest';
         return null;
       }
-      let web = this.webs[s.work];
-      if (web && !web.next) {
+      if (!this.webs[s.work]?.next) {
         s.work = undefined;
-        if (!this.brushed) {
-          // A finished builder can move to another site. Leave the
-          // wandering wolf spider free to hunt and reserve the widow's
-          // first web while she is still descending.
-          const available = this.webs.findIndex(
-            (w, i) =>
-              !w.active &&
-              w.next &&
-              (i >= 2 || this.getDensityConfig() === 1) &&
-              !this.spiders.some((other) => other.work === i)
-          );
-          if (available >= 0) {
-            s.work = s.home = available;
-            s.resume = true;
-          }
+        if (!this.brushed && !this.cleaning) {
+          const available = this.webs.findIndex((web, i) =>
+            web.next && (i >= this.getDensityConfig() || i === s.id || this.arrived >= this.getDensityConfig()) &&
+            !this.spiders.some(other => other.work === i));
+          if (available >= 0) s.work = available;
         }
-        web = this.webs[s.work];
       }
+      const web = this.webs[s.work];
       if (web?.next) {
-        const from = web.last.p;
-        if (s.resume && distance(s.p, this._inside(s, from)) > s.size * 0.18) {
-          s.state = 'return';
-          return this._inside(s, from);
-        }
-        web.active = true;
-        s.resume = false;
-        s.state = 'weave';
-        return this._inside(s, web.next.target.p);
+        const returning = s.support.web !== web || (distance(s.p, web.last.p) > 1.5 && !s.stitch);
+        s.state = returning ? 'return' : 'weave';
+        s.stitch = !returning;
+        const target = web.knot(returning ? web.last : web.next.target);
+        if (target) return target;
+        // A torn attachment is no longer a valid destination.
+        web.cleaned = true;
+        s.stitch = false;
       }
       this._wander(s);
-      s.state = 'explore';
-      return s.task.target;
+      s.state = s.task?.kind || 'rest';
+      return s.task?.grip;
     }
 
     _arrive(s) {
+      s.path = null;
       if (s.state === 'weave') {
         const web = this.webs[s.work];
-        const stitch = web.next.links[0];
         web.tie();
-        s.state = 'rest';
-        s.rest =
-          stitch?.type === 'capture'
-            ? 0.035 + Math.random() * 0.062
-            : stitch?.type === 'frame'
-              ? 0.16
-              : 0.075;
+        s.stitch = false;
+        s.rest = 0.04 + Math.random() * 0.08;
       } else if (s.state === 'hunt' && this.fly) {
-        if (Math.hypot(...sub(s.p, this.fly.p)) <= s.size * 0.31) {
-          s.v = [0, 0, 0];
-          this._task(s, 'wrap', s.p.slice(), 1.85);
-        }
-      } else if (s.state === 'explore' || s.state === 'patrol') {
+        this._task(s, 'wrap', s.p.slice(), 1.85);
+      } else if (s.task) {
         s.task = null;
-        s.rest = 0.42 + Math.random() ** 2 * 3;
+        s.rest = 0.4 + Math.random() ** 2 * 2.5;
       }
+      s.state = 'rest';
+    }
+
+    _turn(s, point, dt, speed = 7) {
+      const error = Math.atan2(point[1] - s.p[1], point[0] - s.p[0]) - s.angle;
+      const angle = clamp(Math.atan2(Math.sin(error), Math.cos(error)), -speed * dt, speed * dt);
+      s.angle += angle;
+      s.turn = angle / dt;
+      return Math.cos(error);
+    }
+
+    _leap(s, dt) {
+      const jump = s.jump;
+      jump.age += dt;
+      const t = clamp((jump.age - 0.18) / jump.duration, 0, 1);
+      const start = atContact(s.support), end = atContact(jump.dest);
+      const arc = 4 * t * (1 - t);
+      s.state = 'jump';
+      this._turn(s, end, dt, 14);
+      s.p = mix(start, end, t);
+      s.p[1] -= arc * Math.min(s.size * 0.28, start[1] * 0.58, end[1] * 0.58);
+      s.p[2] += arc * Math.min(135, s.size * 0.44);
+      s.lift = -s.unit * (t ? 0 : 9 * Math.sin(jump.age / 0.18 * Math.PI));
+      s.stretch = Math.sin(Math.PI * t) ** 0.56;
+      if (t < 1) return;
+      s.support = jump.dest;
+      s.home = this.webs.indexOf(s.support.web);
+      s.jump = null;
+      s.stretch = 0;
+      s.feet = Array.from({ length: 8 }, () => ({}));
+      s.support.web.pluck(end, 115);
+      s.lift = -s.unit * 8;
+    }
+
+    _walk(s, dest, dt) {
+      const web = s.support.web;
+      if (!s.path || s.path.at(-1).thread !== dest.thread || s.path.at(-1).t !== dest.t ||
+          s.path.some(g => g.thread.broken)) {
+        s.path = web.route(s.support, dest);
+        const gap = distance(s.p, atContact(dest));
+        if (!s.path || (s.state === 'weave' && gap > s.size * 0.38 && s.path.length > 4)) {
+          s.path = null;
+          s.jump = { dest, age: 0, duration: clamp(0.18 + gap / 1180, 0.28, 0.95) };
+          this._leap(s, dt);
+          return;
+        }
+      }
+      const rush = ['yield', 'startle', 'hunt'].includes(s.state);
+      const rate = { yield: 1.68, startle: 2.1, hunt: 1.32, weave: 0.71, return: 0.86 }[s.state] || 0.53;
+      let budget = rate * s.size * s.pace * dt;
+      let turned = false;
+      while (s.path.length) {
+        const next = s.path[0], { thread, t } = next;
+        if (thread !== s.support.thread) {
+          const a = distance(s.p, thread.a.p) < distance(s.p, thread.b.p);
+          s.support = { web, thread, t: a ? 0 : 1 };
+        }
+        const delta = t - s.support.t, len = Math.abs(delta) * thread.length;
+        if (len > 0.01 && !turned) {
+          const alignment = this._turn(s, atContact(next), dt, rush ? 14 : 7.5);
+          if (!rush) budget *= 0.48 + 0.52 * Math.max(0, alignment);
+          turned = true;
+        }
+        s.support.t += len <= budget ? delta : Math.sign(delta) * budget / thread.length;
+        s.p = atContact(s.support);
+        if (len > budget) return;
+        budget -= len;
+        s.path.shift();
+      }
+      this._arrive(s);
     }
 
     _step(s, dt) {
       s.time += dt;
       s.contactDelay -= dt;
       s.rest -= dt;
-      const goal = this._goal(s);
-      if (s.task && s.work !== undefined) s.resume = true;
-      const dx = goal ? goal[0] - s.p[0] : 0,
-        dy = goal ? goal[1] - s.p[1] : 0;
-      const d = Math.hypot(dx, dy);
-      const rush = ['flee', 'yield', 'hunt'].includes(s.state);
-      const rate =
-        { flee: 2.1, yield: 1.22, hunt: 1.1, weave: 0.69, return: 0.62, enter: 0.48 }[s.state] || 0.39;
-      const reach = s.state === 'hunt' ? s.size * 0.17 : Math.max(2.6, s.size * 0.023);
-      let speed = 0,
-        turn = 0;
-      // Turn toward a nearby catch before closing the front legs.
-      const face = s.state === 'hunt' && d > 1 && dx * Math.cos(s.angle) + dy * Math.sin(s.angle) < 0.94 * d;
-      if (goal && (d > reach || face)) {
-        const delta = Math.atan2(dy, dx) - s.angle;
-        const error = Math.atan2(Math.sin(delta), Math.cos(delta));
-        const limit = (rush ? 7.6 : 4.65) * dt;
-        turn = clamp(error, -limit, limit);
-        s.angle += turn;
-        if (d > reach)
-          speed =
-            Math.min(rate * s.size * s.pace, Math.sqrt(7.8 * s.size * d)) * Math.max(0, Math.cos(error));
-      } else if (goal && !s.fleeing) this._arrive(s);
-      const response = 1 - Math.exp(-dt * (rush ? 24 : 17));
-      const start = s.p.slice();
-      s.v[0] += ((d ? (dx / d) * speed : 0) - s.v[0]) * response;
-      s.v[1] += ((d ? (dy / d) * speed : 0) - s.v[1]) * response;
-      s.p = add(s.p, mul(s.v, dt));
-      if (!s.fleeing && !s.entry) {
-        const limited = this._inside(s, s.p);
-        for (let k = 0; k < 2; k++) {
-          // Keep retreat and re-emergence continuous across the edge.
-          const limit = Math.max(s.size * dt * 1.5, Math.abs(s.v[k]) * dt);
-          s.p[k] += clamp(limited[k] - s.p[k], -limit, limit);
+      s.turn = 0;
+      s.display = 0;
+      const start = s.p;
+      if (s.fleeing) {
+        const f = Math.min(1, dt * s.size * 2.9 / Math.max(1, distance(s.p, s.exit)));
+        this._turn(s, s.exit, dt, 11);
+        s.p = mix(s.p, s.exit, f);
+      } else if (s.entry) {
+        const t = clamp(s.time / s.entry.duration, 0, 1);
+        s.state = 'enter';
+        s.p = mix(s.entry.start, atContact(s.support), t * (2 - t));
+        if (t === 1) {
+          s.entry = null;
+          s.support.web.pluck(s.p, 70);
         }
+      } else if (s.jump) {
+        this._leap(s, dt);
+      } else {
+        s.p = atContact(s.support);
+        const goal = this._goal(s);
+        if (s.task) s.stitch = false;
+        if (goal) this._walk(s, goal, dt);
+        if (s.state === 'threat' || s.state === 'strike') {
+          this._turn(s, s.task.target, dt, 15);
+          const progress = 1 - (s.task.until - this.time) / s.task.seconds;
+          s.display = Math.sin(Math.PI * progress);
+          s.snap = Math.exp(-(((progress - 0.64) / 0.115) ** 2));
+        }
+        const lift = s.display * 15 + (s.state === 'wrap' ? -7 : s.state === 'hunt' ? 5 : 0);
+        s.lift += (lift * s.unit - s.lift) * (1 - Math.exp(-dt * 16));
       }
-      s.turn = turn / Math.max(0.001, dt);
-      const progress = distance(start, s.p) / s.stride + Math.abs(turn) * 0.75;
-      s.phase = (s.phase + progress) % 1;
-      if (speed === 0 && Math.hypot(s.v[0], s.v[1]) < 4) {
+      s.v = mul(sub(s.p, start), 1 / dt);
+      const stride = distance(start, s.p) / s.stride + Math.abs(s.turn) * dt * 0.5;
+      if (!s.jump && stride > 0.001 && (s.entry || s.fleeing || s.path || s.turn)) {
+        s.phase = (s.phase + Math.min(0.25, stride)) % 1;
+      } else if (!s.jump && s.phase) {
+        // Finish the current step and hold the feet still while listening.
         s.phase = Math.min(1, s.phase + dt * 2.5) % 1;
-        if (s.phase < 0.05) s.phase = 0;
       }
-      const lift = s.state === 'wrap' ? -s.size * 0.035 : s.state === 'hunt' ? s.size * 0.022 : 0;
-      s.lift += (lift - s.lift) * (1 - Math.exp(-dt * 16));
     }
 
-    // A broad leg envelope starts a yielding response. The inner volumes
-    // resolve overlap with a mass-weighted impulse in world space.
+    // A brief face-off, followed by the subordinate spider retreating.
+    // Never push a walking spider off its supporting strand.
     _collide(a, b) {
-      if (a.fleeing || b.fleeing) return;
-      const delta = sub(b.p, a.p);
-      const d = Math.hypot(...delta);
-      const span = a.size + b.size;
-      const radius = span * 0.241;
-      if (d >= span * 0.37) return;
-      const normal = d > 0.001 ? mul(delta, 1 / d) : [1, 0, 0];
-      const invA = 1 / a.mass,
-        invB = 1 / b.mass;
-      const relative = dot(sub(b.v, a.v), normal);
-      if (d < radius) {
-        const correction = (radius - d) / (invA + invB);
-        a.p = sub(a.p, mul(normal, invA * correction));
-        b.p = add(b.p, mul(normal, invB * correction));
-        const impulse = (-Math.min(relative, 0) * 1.19) / (invA + invB);
-        a.v = sub(a.v, mul(normal, impulse * invA));
-        b.v = add(b.v, mul(normal, impulse * invB));
-      }
-      if (d < span * 0.278 && a.contactDelay <= 0 && b.contactDelay <= 0) {
-        for (const s of [a, b]) {
-          s.contactDelay = 1.5;
-          this.webs[s.home].pluck(s.p, 95);
-        }
-        const workingA = this.webs[a.work]?.next,
-          workingB = this.webs[b.work]?.next;
-        const smaller =
-          this.fly?.hunter === a
-            ? b
-            : this.fly?.hunter === b
-              ? a
-              : workingA && !workingB
-                ? b
-                : workingB && !workingA
-                  ? a
-                  : a.mass < b.mass
-                    ? a
-                    : b;
-        const away = mul(normal, smaller === a ? -1 : 1);
-        const tangent = [-away[1], away[0], 0];
-        this._task(
-          smaller,
-          'yield',
-          add(smaller.p, add(mul(away, smaller.size * 0.78), mul(tangent, smaller.size * 0.58))),
-          0.65
-        );
-        const larger = smaller === a ? b : a;
-        if (!larger.task) larger.rest = 0.34;
+      if (a.fleeing || b.fleeing || a.entry || b.entry || a.jump || b.jump ||
+          a.contactDelay > 0 || b.contactDelay > 0 || this.cleaning) return;
+      if (Math.hypot(...sub(b.p, a.p)) >= (a.size + b.size) * 0.29) return;
+      const winner = a.mass * (0.7 + Math.random()) > b.mass * (0.7 + Math.random()) ? a : b;
+      for (const s of [a, b]) {
+        const other = s === a ? b : a;
+        s.contactDelay = 3.8 + Math.random();
+        s.support.web.pluck(s.p, 89);
+        this._task(s, s === winner ? 'strike' : 'threat', other.p.slice(), s === winner ? 0.86 : 0.56);
       }
     }
 
-    _grip(aim, s) {
-      let best = null,
-        dist = s.size * 0.108;
-      for (const web of this.webs) {
-        if (!web.active) continue;
-        const grip = web.grip(aim, dist);
-        if (grip) {
-          const d = distance(atContact(grip), aim);
-          if (d < dist) {
-            best = grip;
-            dist = d;
-          }
-        }
-      }
-      return best || { p: [aim[0], aim[1], 0] };
+    _grip(aim, s, leg) {
+      const { web, thread, t } = s.support;
+      const nearby = web.grip(aim, s.size * 0.18);
+      if (nearby || leg === 0 || leg === 3) return nearby;
+      // On a single bridge, hook the middle feet around that same cable
+      // on either side of the body while the long legs reach for the mesh.
+      const direction = unit(sub(thread.b.p, thread.a.p));
+      const along = clamp(dot(sub(aim, s.p), direction), -0.3 * s.size, 0.3 * s.size);
+      return { web, thread, t: clamp(t + along / thread.length, 0, 1) };
     }
 
     _pose(s, dt = 0, load = true) {
       const forward = [Math.cos(s.angle), Math.sin(s.angle), 0];
       const right = [-forward[1], forward[0], 0];
       const contacts = [];
-      let height = 0,
-        tilt = 0;
+      let tilt = 0;
+      const suspended = s.id < 0 || s.entry || s.jump || s.fleeing;
       const speed = Math.hypot(s.v[0], s.v[1]);
       for (let j = 0; j < 8; j++) {
         const i = j % 4,
@@ -464,25 +530,40 @@
             mul(forward, x * Math.sin(lead) + y * Math.cos(lead))
           )
         );
-        if (!foot.grip || foot.grip.thread?.broken || distance(atContact(foot.grip), s.p) > s.size * 0.56) {
-          foot.grip = this._grip(aim, s);
+        // Suspended animals feel for a landing with their front legs.
+        // Spread and straighten them in flight, fold them for the preload.
+        if (suspended) {
+          const stretch = s.stretch || 0;
+          const swing = Math.sin(TAU * s.phase + j * 2.37);
+          const fan = s.jump ? 0.71 + stretch * 0.22 : 0.87 + swing * 0.085;
+          const length = s.jump ? 0.7 + stretch * 0.61 : 0.88 + 0.105 * swing;
+          foot.p = add(s.p, sub(mul(right, x * fan), mul(forward, toes[i][1] * s.unit * length)));
+          foot.p[2] += (6 + 10 * swing + (i === 0 ? 29 * stretch : 0)) * s.unit;
+          foot.grip = foot.next = null;
+          continue;
+        }
+        if (!foot.grip || foot.grip.thread.broken || distance(atContact(foot.grip), s.p) > s.size * 0.51 ||
+            distance(atContact(foot.grip), aim) > s.size * 0.35) {
+          foot.grip = this._grip(aim, s, i);
           foot.next = null;
         }
         if (foot.next?.thread?.broken) foot.next = null;
-        if (swing > 0 && !foot.next) foot.next = this._grip(aim, s);
+        if (swing > 0 && !foot.next) foot.next = this._grip(aim, s, i);
         if (foot.next && distance(atContact(foot.next), s.p) > s.size * 0.62) foot.next = null;
         if (swing === 0 && foot.next) {
           foot.grip = foot.next;
           foot.next = null;
         }
-        const planted = atContact(foot.grip);
+        // On sparse stays a free leg remains lifted, probing for silk.
+        const planted = foot.grip ? atContact(foot.grip) : mix(s.p, aim, 0.86);
+        if (!foot.grip) planted[2] += s.unit * (10 + 6 * Math.sin(s.time * 5 + j));
         if (foot.next) {
           const f = swing * swing * (3 - 2 * swing);
           foot.p = mix(planted, atContact(foot.next), f);
           foot.p[2] += s.unit * 16 * Math.sin(swing * Math.PI) ** 2;
         } else {
           foot.p = planted;
-          if (foot.grip.web && !(i === 0 && s.state === 'wrap') && !(i === 3 && foot.guiding > 0.5))
+          if (foot.grip && !(i === 0 && (s.state === 'wrap' || s.display)) && !(i === 3 && foot.guiding > 0.5))
             contacts.push(foot.grip);
         }
         // One hind leg draws out the line, then lays it against the next
@@ -497,7 +578,7 @@
             const thread = add(add(s.p, mul(forward, -s.unit * 57)), mul(right, sign * s.unit * 19));
             thread[2] += s.unit * 10;
             const target = web.next.target.p;
-            const f = clamp(1 - distance(s.p, this._inside(s, target)) / (s.size * 0.27), 0, 1);
+            const f = clamp(1 - distance(s.p, target) / (s.size * 0.27), 0, 1);
             foot.guide = mix(thread, target, f * f * (3 - 2 * f));
           }
           if (foot.guide && foot.guiding > 0.01) foot.p = mix(foot.p, foot.guide, foot.guiding);
@@ -525,12 +606,16 @@
             foot.p[2] += (1 + cycle) * (feel ? 15 : 5) * s.unit * blend;
           }
         }
-        height += planted[2] / 8;
+        if (s.display && i < 2) {
+          const jab = s.state === 'strike' ? s.snap : 0;
+          const raised = add(s.p, add(mul(forward, (67 - i * 28 + jab * 46) * s.unit),
+            mul(right, (36 + 40 * i - jab * 18) * sign * s.unit)));
+          raised[2] += s.unit * (78 - 63 * jab);
+          foot.p = mix(foot.p, raised, s.display);
+        }
         tilt += (sign * planted[2]) / (s.size * 3);
       }
       const settle = dt ? 1 - Math.exp(-dt * 15) : 1;
-      s.p[2] += (height - s.p[2]) * settle;
-      s.v[2] *= 1 - settle;
       s.bank += (clamp(tilt, -0.28, 0.28) - s.bank) * settle;
       const side = unit([right[0], right[1], s.bank]);
       const back = mul(forward, -1);
@@ -539,7 +624,8 @@
       s.vector = (x, y, z) => add(add(mul(side, x * s.unit), mul(back, y * s.unit)), mul(up, z * s.unit));
       s.center = add(
         s.p,
-        s.vector(0.92 * Math.sin(TAU * s.phase), 0, 1.18 * Math.cos(2 * TAU * s.phase) + s.lift / s.unit)
+        s.vector(0.92 * Math.sin(TAU * s.phase), s.state === 'strike' ? -s.snap * 32 : 0,
+          1.18 * Math.cos(2 * TAU * s.phase) + s.lift / s.unit)
       );
       // Grip targets, hind-leg weaving, grooming and prey handling all
       // pass through the same final 3D constraint, even after a collision.
@@ -553,7 +639,10 @@
       });
       [s.x, s.y] = project(s.center, this.width, this.height);
       const force = s.size * (0.48 + 0.085 * Math.sin(2 * TAU * s.phase)) * (s.state === 'wrap' ? 1.32 : 1);
-      if (load) for (const grip of contacts) grip.web.applyWeight(grip, force / Math.max(3, contacts.length));
+      if (load && !suspended) {
+        s.support.web.applyWeight(s.support, force * 0.3);
+        for (const grip of contacts) grip.web.applyWeight(grip, force * 0.7 / Math.max(3, contacts.length));
+      }
     }
 
     _prey(dt, load) {
@@ -641,7 +730,7 @@
             (s) =>
               !s.fleeing &&
               !s.entry &&
-              distance(this._inside(s, end), end) < s.size * 0.14 &&
+              !s.jump && !['strike', 'threat', 'yield', 'startle'].includes(s.task?.kind) &&
               distance(s.p, end) < s.size * s.pace * 7
           )
           .sort((a, b) => distance(a.p, end) / a.pace - distance(b.p, end) / b.pace)[0];
@@ -673,6 +762,11 @@
 
     update(delta) {
       if (this.reducedMotion) return;
+      if (this.intro) {
+        this.time += delta;
+        this._introPose(delta);
+        return;
+      }
       let remaining = Math.min(0.1, Math.max(0, delta));
       while (remaining > 0) {
         const dt = Math.min(1 / 60, remaining);
@@ -686,7 +780,17 @@
         )
           this._spawn();
         this._prey(dt, remaining === 0);
-        for (const s of this.spiders) this._step(s, dt);
+        for (const s of this.spiders) {
+          if (!s.fleeing && (s.support.thread.broken || s.jump?.dest.thread.broken)) {
+            const replacement = s.support.web.grip(s.p, s.size * 0.2);
+            if (!replacement) this._escape(s);
+            else {
+              s.support = replacement;
+              s.jump = s.path = null;
+            }
+          }
+          this._step(s, dt);
+        }
         for (let i = 0; i < this.spiders.length; i++)
           for (let j = i + 1; j < this.spiders.length; j++) this._collide(this.spiders[i], this.spiders[j]);
         for (const s of this.spiders) this._pose(s, dt, remaining === 0);
@@ -729,14 +833,15 @@
         // The bristle roots and directions are stable in the bone's frame.
         const dir = unit(sub(b, a));
         const normal = unit(cross(dir, s.axes[2]));
-        const hairs = s.widow ? 4 : 10;
+        const hairs = s.id < 0 ? 39 : s.widow ? 4 : 10;
         for (let k = 0; k < hairs; k++) {
-          const t = (k + 0.6) / hairs;
+          const jitter = Math.sin(k * 71.8 + j * 231 + part * 4.19);
+          const t = (k + 0.5 + 0.45 * jitter) / hairs;
           const side = k % 2 ? 1 : -1;
           const tuft = add(mix(a, b, t), mul(normal, side * r * (1 - 0.27 * t) * 0.85));
-          const length = s.unit * (k % 4 === 1 ? 5.9 : 3.6);
-          const end = add(tuft, mul(add(mul(normal, side * 0.81), mul(dir, 1.18)), length));
-          scene.tube(tuft, end, 0.18, 0.035, k % 5 === 1 ? straw : hair, 10, 0.88);
+          const length = s.unit * (k % 5 === 1 ? 5.1 : 2.2) * (0.8 + 0.39 * Math.sin(k * 37 + j));
+          const end = add(tuft, mul(add(mul(normal, side * (0.86 + jitter * 0.31)), mul(dir, 1.18)), length));
+          scene.tube(tuft, end, s.id < 0 ? 0.35 : 0.18, 0.035, k % 5 === 1 ? straw : hair, 10, 0.88);
         }
       }
     }
@@ -764,15 +869,16 @@
         s.widow ? russet : legColor,
         s.widow ? 4 : 3
       );
-      for (let i = 0; i < (s.widow ? 72 : 218); i++) {
+      for (let i = 0; i < (s.id < 0 ? 720 : s.widow ? 72 : 218); i++) {
         const a = i * 2.39996 + s.seed;
         const x = Math.cos(a),
           y = Math.sin(a),
           z = (i % 9) * 0.055,
           r = Math.sqrt(1 - z * z);
         const p = add(abdomen, v(width * r * x, (s.wolf ? 24 : 28) * r * y, z * (s.widow ? 22 : 18)));
-        const tip = add(p, v(x * 2.2, 2.9 + y * 2, 1.4));
-        scene.tube(p, tip, 0.15, 0.02, i % 5 === 0 ? straw : hair, 10, 0.74);
+        const bristle = 0.92 + 0.64 * Math.cos(i * 31.1);
+        const tip = add(p, v(x * 1.65 * bristle, (2.1 + y * 1.9) * bristle, 1.4));
+        scene.tube(p, tip, s.id < 0 ? 0.32 : 0.15, 0.02, i % 5 === 0 ? straw : hair, 10, 0.74);
       }
       for (const side of [-1, 1]) {
         oval(body(side * 4.5, -27, 23.5), 4.7, 6, 6, russet, 6);
@@ -792,24 +898,25 @@
           [2.36, -11.6, 10.8],
           [8.6, -10.5, 8.6]
         ]) {
-          scene.ball(body(side * x, y - 10, z + 22), s.unit * (s.wolf && x < 3 ? 2.25 : 1.77), eye, 7);
+          scene.ball(body(side * x, y - 10, z + 22), s.unit * (s.wolf && x < 3 ? 2.25 : 1.49), eye, 7);
         }
       }
     }
 
     buildGeometry(scene) {
-      for (const s of this.spiders) {
+      for (const s of this.intro ? [this.intro] : this.spiders) {
         const web = this.webs[s.work];
-        if (s.entry && s.id % 2) {
+        if (s.entry || s.id < 0 || s.jump || s.fleeing) {
           const end = add(s.center, s.vector(0, 46, 18));
-          scene.tube([s.entry[0], 0, 0], end, 0.45, 0.4, this.webs[0].color, 8, 0.71);
+          const start = s.jump ? atContact(s.support) : s.anchor;
+          scene.tube(start, end, s.id < 0 ? 0.82 : 0.47, 0.41, this.webs[0].color, 8, 0.82);
         }
         if (s.state === 'weave' && web?.next?.links.length) {
           const spinneret = add(s.center, s.vector(0, 46, 13));
           const start = web.last.p;
           const target = web.next.target.p;
           // The trailing leg guides fresh silk down to the attachment.
-          const close = clamp(1 - distance(s.p, this._inside(s, target)) / (s.size * 0.26), 0, 1);
+          const close = clamp(1 - distance(s.p, target) / (s.size * 0.26), 0, 1);
           const foot = s.feet[web.cursor % 2 === 0 ? 3 : 7];
           const end = mix(mix(spinneret, foot.p, foot.guiding || 0), target, close ** 4);
           const links = web.next.links;
@@ -898,26 +1005,26 @@
 
     setCleaning(active) {
       this.cleaning = active;
-      if (active) this.fly = null;
+      if (active) {
+        this.fly = this.intro = this.lastTap = null;
+      }
+    }
+
+    _escape(s) {
+      s.entry = s.jump = s.task = s.path = null;
+      s.fleeing = true;
+      s.work = undefined;
+      s.state = 'flee';
+      s.exit = [s.p[0], s.p[1] < this.height / 2 ? -s.size * 0.65 : this.height + s.size * 0.65, 0];
+      s.anchor = s.exit;
     }
 
     cleanArea(x, y, radius) {
       this.brushed = true;
-      this.fly = null;
+      this.fly = this.intro = null;
       for (const s of this.spiders) {
-        if (s.fleeing || distance([x, y], s.p) > radius + s.size * 0.38) continue;
-        s.entry = null;
-        s.fleeing = true;
-        s.task = null;
-        s.work = undefined;
-        s.state = 'flee';
-        const edge = [
-          [-s.size * 0.65, s.y, 0],
-          [this.width + s.size * 0.65, s.y, 0],
-          [s.x, -s.size * 0.65, 0],
-          [s.x, this.height + s.size * 0.65, 0]
-        ];
-        s.exit = edge.sort((a, b) => distance(s.p, a) - distance(s.p, b))[0];
+        if (!s.fleeing && (s.support.thread.broken || distance([x, y], s.p) <= radius + s.size * 0.38))
+          this._escape(s);
       }
       if (this.reducedMotion) this.spiders = this.spiders.filter((s) => !s.fleeing);
     }
@@ -925,10 +1032,10 @@
     cleanAll() {
       this.cleaning = true;
       this.spiders = [];
-      this.fly = null;
+      this.fly = this.intro = null;
     }
     isAllCleaned() {
-      return this.spiders.every((s) => s.fleeing);
+      return !this.intro && this.spiders.every((s) => s.fleeing);
     }
     destroy() {
       this.cleanAll();

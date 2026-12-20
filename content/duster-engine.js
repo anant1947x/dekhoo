@@ -42,12 +42,26 @@ class DusterEngine {
     this.createCleanButtons();
   }
 
+  updateSettings(modeChanged) {
+    this.cleanRadius = this._getCleanRadius();
+    if (this.isAutoCleaning) this.autoDuster.radius = this._autoRadius();
+    if (!modeChanged) return;
+    if (this.isCleaningMode) this.stopManualCleaning();
+    this.removeCleanButtons();
+    this.createCleanButtons();
+    this._setButtonsHidden(this.isAutoCleaning);
+  }
+
+  _autoRadius() {
+    return this.cleanRadius * 1.9;
+  }
+
   createCleanButtons() {
     const mode = this.settings.cleaningMode || 'both';
     this.cleanButton = this._createButton(
       'spiderweb-clean-btn',
-      mode === 'both' ? 'Brush' : 'Clean',
-      this._broomIcon()
+      mode === 'auto' ? 'Sweep' : 'Brush',
+      mode === 'auto' ? this._sweepIcon() : this._broomIcon()
     );
     this.cleanButton.addEventListener('click', () => {
       if (mode === 'auto') this.startAutoClean();
@@ -65,7 +79,8 @@ class DusterEngine {
     button.id = id;
     button.type = 'button';
     button.className = 'spw-action-button';
-    button.setAttribute('aria-label', label + ' cobwebs and dust');
+    button.title = label === 'Done' ? 'Finish brushing' : label + ' cobwebs and dust';
+    button.setAttribute('aria-label', button.title);
     button.innerHTML = '<span class="spw-btn-inner">' + icon + '<span>' + label + '</span></span>';
     document.documentElement.appendChild(button);
     return button;
@@ -103,7 +118,8 @@ class DusterEngine {
     this.isPointerDown = false;
     this.soundManager.init();
     this.overlay.enablePointerEvents();
-    this.overlay.setCursor(this._getDusterCursor());
+    this.overlay.setCursor('crosshair');
+    this.manualTool = null;
     this._setButtonsHidden(true);
 
     const target = this.overlay.container;
@@ -112,12 +128,16 @@ class DusterEngine {
     target.addEventListener('pointerup', this._onPointerUp);
     target.addEventListener('pointercancel', this._onPointerUp);
     document.addEventListener('keydown', this._onKeyDown);
-    this.showTooltip('Hold and drag to dust · Press Esc when you’re done');
+    this.showTooltip('Drag to dust · Esc to finish');
+    this.doneButton = this._createButton('spiderweb-done-btn', 'Done', '');
+    this.doneButton.addEventListener('click', () => this.stopManualCleaning());
   }
 
   stopManualCleaning() {
     if (!this.isCleaningMode) return;
     this.isCleaningMode = false;
+    this.manualTool = null;
+    this.doneButton?.remove();
     this.spiderRenderer?.setCleaning(false);
     this.isPointerDown = false;
     this.overlay.disablePointerEvents();
@@ -137,13 +157,21 @@ class DusterEngine {
     if (!this.isCleaningMode) return;
     event.preventDefault();
     this.isPointerDown = true;
+    this.manualTool = { x: event.clientX, y: event.clientY };
     this.overlay.container.setPointerCapture?.(event.pointerId);
     this._brush(event.clientX, event.clientY, this.cleanRadius);
   }
 
   _onPointerMove(event) {
-    if (!this.isCleaningMode || !this.isPointerDown) return;
+    if (!this.isCleaningMode) return;
+    this.manualTool = { x: event.clientX, y: event.clientY };
+    if (!this.isPointerDown) return;
     event.preventDefault();
+    const { x, y } = this.lastPointer;
+    const steps = Math.ceil(Math.hypot(x - event.clientX, y - event.clientY) / this.cleanRadius);
+    for (let i = 1; i < steps; i++) {
+      this._brush(x + (event.clientX - x) * i / steps, y + (event.clientY - y) * i / steps, this.cleanRadius);
+    }
     this._brush(event.clientX, event.clientY, this.cleanRadius);
   }
 
@@ -168,7 +196,7 @@ class DusterEngine {
     this.dustSystem.cleanArea(x, y, radius);
     if (this.spiderRenderer?.cleanArea) this.spiderRenderer.cleanArea(x, y, radius);
 
-    if (Math.random() < (isAuto ? 0.28 : 0.46) && this.sparkles.length < 90) {
+    if (this.settings.dusterStyle === 'magic' && this.sparkles.length < 90) {
       this.addSparkle(
         x + (Math.random() - 0.5) * radius * 0.95,
         y + (Math.random() - 0.5) * radius * 0.7
@@ -199,13 +227,13 @@ class DusterEngine {
     this.autoDuster = {
       ...this.autoRoute[0],
       visible: true,
-      radius: Math.max(145, this.cleanRadius * 1.8)
+      radius: this._autoRadius()
     };
     this.lastPointer = { x: this.autoDuster.x, y: this.autoDuster.y };
   }
 
   _buildAutoRoute() {
-    const radius = Math.max(145, this.cleanRadius * 1.8);
+    const radius = this._autoRadius();
     const spacing = Math.max(125, radius * 1.15);
     const rows = Math.max(2, Math.ceil(this.overlay.height / spacing) + 1);
     const route = [];
@@ -296,14 +324,17 @@ class DusterEngine {
   _completeScene() {
     if (this.completionStarted) return;
     this.completionStarted = true;
+    this.onComplete?.();
+    if (this.isCleaningMode) this.stopManualCleaning();
     this._setButtonsHidden(true);
     chrome.runtime.sendMessage({
       type: 'MARK_CLEANED',
       payload: { hostname: window.location.hostname }
     }).catch(() => {});
 
-    setTimeout(() => {
+    this.finishTimer = setTimeout(() => {
       this.removeCleanButtons();
+      this.soundManager.dispose();
       if (this.overlay?.isActive) this.overlay.destroy();
     }, 1350);
   }
@@ -347,7 +378,8 @@ class DusterEngine {
       ctx.restore();
     }
 
-    if (this.autoDuster.visible) this._drawAutoDuster(ctx);
+    if (this.autoDuster.visible) this._drawTool(ctx, this.autoDuster);
+    else if (this.manualTool) this._drawTool(ctx, this.manualTool);
   }
 
   _drawStar(ctx, size, color) {
@@ -367,11 +399,52 @@ class DusterEngine {
     ctx.fill();
   }
 
-  _drawAutoDuster(ctx) {
-    const { x, y } = this.autoDuster;
+  _drawTool(ctx, { x, y }) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(-0.18);
+    const style = this.settings.dusterStyle;
+    if (style === 'magic') {
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#8d75c2';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(29, 35);
+      ctx.stroke();
+      this._drawStar(ctx, 17, '#ffdf8e');
+      ctx.restore();
+      return;
+    }
+    if (style === 'vacuum') {
+      ctx.fillStyle = '#657382';
+      ctx.fillRect(-5, -39, 10, 37);
+      ctx.fillStyle = '#232830';
+      ctx.fillRect(-23, -9, 46, 17);
+      ctx.fillStyle = '#8cdacd';
+      ctx.fillRect(-21, 3, 42, 2);
+      ctx.restore();
+      return;
+    }
+    if (style === 'feather') {
+      ctx.rotate(0.81);
+      for (let i = 0; i < 19; i++) {
+        const width = Math.sin(Math.PI * (i + 1) / 20) * 12;
+        ctx.beginPath();
+        ctx.moveTo(-width, i * 2 - 25);
+        ctx.lineTo(0, i * 2 - 14);
+        ctx.lineTo(width, i * 2 - 25);
+        ctx.strokeStyle = i % 2 ? '#bdacda' : '#9783b6';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#eee0cb';
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(0, 37);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
     ctx.strokeStyle = '#76543a';
     ctx.lineWidth = 5;
     ctx.lineCap = 'round';
@@ -400,16 +473,6 @@ class DusterEngine {
     ctx.restore();
   }
 
-  _getDusterCursor() {
-    const cursor = '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="42" viewBox="0 0 42 42">' +
-      '<line x1="22" y1="22" x2="39" y2="39" stroke="%236f5039" stroke-width="4" stroke-linecap="round"/>' +
-      '<ellipse cx="18" cy="18" rx="14" ry="9" transform="rotate(-18 18 18)" fill="%23d9a860"/>' +
-      '<ellipse cx="17" cy="17" rx="10" ry="6.2" transform="rotate(-18 17 17)" fill="%23f0c986"/>' +
-      '<path d="M7 16l-4-4M9 12L7 7M14 10l1-5M20 11l4-5" stroke="%239c6b3f" stroke-width="1.3" stroke-linecap="round"/>' +
-      '</svg>';
-    return 'url("data:image/svg+xml,' + encodeURIComponent(cursor) + '") 17 17, crosshair';
-  }
-
   showTooltip(text) {
     this.hideTooltip();
     this.tooltip = document.createElement('div');
@@ -426,6 +489,7 @@ class DusterEngine {
   }
 
   removeCleanButtons() {
+    this.doneButton?.remove();
     [this.cleanButton, this.autoButton].filter(Boolean).forEach(button => button.remove());
     this.cleanButton = null;
     this.autoButton = null;
@@ -433,6 +497,7 @@ class DusterEngine {
   }
 
   destroy() {
+    clearTimeout(this.finishTimer);
     this.isAutoCleaning = false;
     this.isCleaningMode = false;
     this.isPointerDown = false;

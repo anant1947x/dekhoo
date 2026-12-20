@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const cleanNowBtn = document.getElementById('clean-now-btn');
   const openOptions = document.getElementById('open-options');
   const spiderCountSlider = document.getElementById('spider-count-slider');
+  const spiderToggle = document.getElementById('spider-toggle');
   const spiderCountValue = document.getElementById('spider-count-value');
   const webDensityBtns = document.querySelectorAll('#web-density .density-btn');
   const dustIntensityBtns = document.querySelectorAll('#dust-intensity .density-btn');
@@ -31,11 +32,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   currentTab = tab;
 
-  if (tab.url) {
+  if (tab?.url) {
     try {
       const url = new URL(tab.url);
-      currentHostname = url.hostname;
-      statusDomain.textContent = currentHostname;
+      if (['https:', 'http:'].includes(url.protocol)) currentHostname = url.hostname;
+      statusDomain.textContent = currentHostname || 'Browser page';
     } catch (e) {
       statusDomain.textContent = 'Invalid URL';
     }
@@ -47,13 +48,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   applySettingsToUI(currentSettings);
 
   // Get site status
-  if (currentHostname) {
+  async function refreshStatus() {
+    if (!currentHostname) {
+      siteToggle.disabled = cleanNowBtn.disabled = true;
+      statusDetail.textContent = 'Open a website to use the overlay';
+      return;
+    }
     const statusResponse = await chrome.runtime.sendMessage({
       type: 'GET_SITE_STATUS',
       payload: { hostname: currentHostname, tabId: currentTab?.id }
     });
     updateSiteStatus(statusResponse);
   }
+  await refreshStatus();
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.settings?.newValue) {
+      currentSettings = changes.settings.newValue;
+      applySettingsToUI(currentSettings);
+    }
+    if (changes.settings || changes.visitHistory) refreshStatus();
+  });
 
   // Start background animation
   initBackgroundCanvas();
@@ -66,16 +82,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     daysValue.textContent = `${settings.inactivityDays}d`;
     const spiderCount = Number(settings.spiderCount) || 0;
     spiderCountSlider.value = spiderCount;
-    spiderCountValue.textContent = spiderCount === 0 ? 'Auto' : String(spiderCount);
+    spiderToggle.checked = settings.spiderEnabled;
+    spiderCountSlider.disabled = !settings.spiderEnabled;
+    spiderCountValue.textContent = !settings.spiderEnabled ? 'Off' : spiderCount === 0 ? 'Auto' : String(spiderCount);
 
     // Web density buttons
     webDensityBtns.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.value === settings.webDensity);
+      btn.setAttribute('aria-pressed', String(btn.dataset.value === settings.webDensity));
     });
 
     // Dust intensity buttons
     dustIntensityBtns.forEach(btn => {
       btn.classList.toggle('active', btn.dataset.value === settings.dustIntensity);
+      btn.setAttribute('aria-pressed', String(btn.dataset.value === settings.dustIntensity));
     });
 
     // Site toggle
@@ -92,8 +112,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (response.reason === 'stale') {
       statusIcon.textContent = '🕸️';
-      statusDetail.textContent = `Last visited ${response.daysSinceVisit} days ago`;
-      statusBadge.textContent = `${response.daysSinceVisit}d`;
+      statusDetail.textContent = response.daysSinceVisit
+        ? `Last visited ${response.daysSinceVisit} days ago` : 'Webs on every visit';
+      statusBadge.textContent = 'Dusty';
       statusBadge.className = 'status-badge stale';
       cleanNowBtn.disabled = false;
     } else if (response.reason === 'fresh') {
@@ -161,6 +182,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Spider count: Auto follows web density; 1–6 overrides it explicitly.
+  spiderToggle.addEventListener('change', () => saveSettings({ spiderEnabled: spiderToggle.checked }));
+
   spiderCountSlider.addEventListener('input', () => {
     const count = Number(spiderCountSlider.value) || 0;
     spiderCountValue.textContent = count === 0 ? 'Auto' : String(count);
@@ -185,15 +208,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     cleanNowBtn.disabled = true;
     cleanNowBtn.querySelector('span:last-child').textContent = 'Cleaning...';
 
-    await chrome.runtime.sendMessage({
+    const result = await chrome.runtime.sendMessage({
       type: 'TRIGGER_CLEAN',
       payload: { tabId: currentTab.id }
     });
-
-    setTimeout(() => {
+    if (result?.success) window.close();
+    else {
       cleanNowBtn.querySelector('span:last-child').textContent = 'Clean Now';
-      cleanNowBtn.disabled = false;
-    }, 2000);
+      statusDetail.textContent = 'Reload a supported page to clean';
+    }
   });
 
   // Open options
@@ -209,8 +232,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       type: 'UPDATE_SETTINGS',
       payload: partial
     });
-    currentSettings = response?.settings || { ...currentSettings, ...partial };
-    applySettingsToUI(currentSettings);
+    if (!response?.settings) {
+      applySettingsToUI(currentSettings);
+      statusDetail.textContent = 'Could not save settings';
+    }
   }
 
   // ── Slider Fill ─────────────────────────────────────────
@@ -282,7 +307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
 
-      requestAnimationFrame(draw);
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(draw);
     }
 
     draw();

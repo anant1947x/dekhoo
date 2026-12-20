@@ -29,6 +29,7 @@
 
 /* ── Clean Button ─────────────────────────────────────── */
 
+#spiderweb-done-btn,
 #spiderweb-clean-btn,
 #spiderweb-auto-btn {
   position: fixed !important;
@@ -46,6 +47,7 @@
   line-height: 1 !important;
 }
 
+#spiderweb-done-btn,
 #spiderweb-clean-btn {
   bottom: 30px !important;
   right: 30px !important;
@@ -106,6 +108,7 @@
 
 #spiderweb-clean-btn.spw-hidden,
 #spiderweb-auto-btn.spw-hidden {
+  visibility: hidden !important;
   opacity: 0 !important;
   pointer-events: none !important;
   transform: translateY(20px) scale(0.9) !important;
@@ -171,9 +174,31 @@
   touch-action: none !important;
 }
 
+/* Leave the lower web clear in a narrow tab. */
+@media (max-width: 640px) {
+  #spiderweb-clean-btn, #spiderweb-auto-btn, #spiderweb-done-btn {
+    right: 12px !important;
+    bottom: 14px !important;
+  }
+  #spiderweb-auto-btn {
+    bottom: 68px !important;
+  }
+  #spiderweb-clean-btn .spw-btn-inner, #spiderweb-auto-btn .spw-btn-inner {
+    justify-content: center !important;
+    width: 44px !important;
+    height: 44px !important;
+    box-sizing: border-box !important;
+    padding: 0 !important;
+  }
+  #spiderweb-clean-btn .spw-btn-inner span, #spiderweb-auto-btn .spw-btn-inner span {
+    display: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #spiderweb-clean-btn,
   #spiderweb-auto-btn,
+  #spiderweb-done-btn,
   #spiderweb-tooltip {
     animation: none !important;
     transition: none !important;
