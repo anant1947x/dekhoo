@@ -28,9 +28,9 @@ function scene(t, options = {}, w = 1280, h = 800) {
 }
 
 test('one giant descends and completely clears the frame before normal builders arrive', (t) => {
-  const { colony, webs, advance, resize } = scene(t);
+  const { colony, webs, advance, resize } = scene(t, { spiderCount: 3 });
   const giant = colony.intro;
-  assert(giant.size > colony.span * 2.4);
+  assert(giant.size > colony.span * 2 && giant.size < colony.span * 2.35);
   assert(giant.p[1] < 0);
   assert.equal(colony.spiders.length, 0);
   const [orb, sheet] = webs.webs;
@@ -59,7 +59,7 @@ test('one giant descends and completely clears the frame before normal builders 
   assert(colony.spiders.every((s) => s.size >= 110));
 });
 
-test('three simulated minutes cover construction, hunting, rest and social contact', (t) => {
+test('three simulated minutes cover construction, hunting and rest without spontaneous attacks', (t) => {
   const { colony, webs, advance } = scene(t);
   const states = new Set();
   for (let i = 0; i < 10800; i++) {
@@ -75,38 +75,41 @@ test('three simulated minutes cover construction, hunting, rest and social conta
   for (const mode of [
     'weave',
     'jump',
-    'threat',
-    'strike',
     'hunt',
     'wrap',
     'feed',
     'rest',
-    'yield',
     'groom',
     'sense',
     'pluck',
     'patrol'
   ])
     assert(states.has(mode), mode);
+  assert(!states.has('strike'));
   assert(webs.webs.every((w) => !w.next));
   assert(webs.webs[0].threads.length > webs.webs[1].threads.length);
   assert(webs.webs.every((w) => w.torn < w.threads.length * 0.05));
 });
 
-test('colliding spiders display, strike and retreat on the silk with a cooldown', (t) => {
+test('approaching spiders signal and yield before contact with a cooldown', (t) => {
   const { colony, advance } = scene(t, { _skipIntro: true, spiderCount: 2 });
   const [a, b] = colony.spiders;
-  b.p = a.p.slice();
-  b.support = { ...a.support };
+  const web = a.support.web;
+  const span = a.size + b.size;
+  const thread = web.threads.find(line => !line.broken &&
+    Math.hypot(...V.sub(a.p, web.point(line, 0.5))) / span > 0.47 &&
+    Math.hypot(...V.sub(a.p, web.point(line, 0.5))) / span < 0.495);
+  assert(thread);
+  b.support = { web, thread, t: 0.5 };
+  b.p = web.point(thread, 0.5);
   b.home = a.home;
   colony._collide(a, b);
-  assert.deepEqual([a.task.kind, b.task.kind].sort(), ['strike', 'threat']);
+  assert.deepEqual([a.task.kind, b.task.kind].sort(), ['threat', 'yield']);
   advance(20);
-  assert(a.display > 0.8 && b.display > 0.8);
+  assert(a.display > 0.8 && b.display === 0);
   advance(30);
-  assert([a, b].some(s => s.state === 'yield'));
   assert(a.contactDelay > 0 && b.contactDelay > 0);
-  assert(Math.hypot(...V.sub(a.p, b.p)) > 15);
+  assert(Math.hypot(...V.sub(a.p, b.p)) > span * 0.45);
 });
 
 test('ordinary mouse movement is independent of spider motion and weaving is slow', (t) => {
@@ -335,6 +338,8 @@ test('taps interrupt work, double taps strike, and cleaning suppresses reactions
   const { colony, advance } = scene(t, { _skipIntro: true, spiderCount: 1 });
   const [s] = colony.spiders;
   const [x, y] = s.p;
+  colony.tap(x + 500, y, 0);
+  assert.equal(s.task, null);
   colony.tap(x, y, 20);
   advance(8);
   assert.equal(s.state, 'startle');
@@ -388,10 +393,25 @@ test('density increases initial silk, explicit counts and disabling take effect 
   for (const count of [6, 1, 4, 0]) {
     colony.settings.spiderCount = count;
     colony.syncCount();
-    assert.equal(colony.spiders.length, count || 3);
+    assert.equal(colony.spiders.length, count || 2);
   }
   colony.settings.spiderEnabled = false;
   colony.syncCount();
   assert(!colony.intro && !colony.spiders.length && !colony.fly);
   assert(webs.webs.every(w => !w.next));
+});
+
+test('six spiders maintain screen space through arrivals, jumps and viewport changes', t => {
+  const { colony, advance, resize } = scene(t, { webDensity: 'low', spiderCount: 6 });
+  for (let i = 0; i < 2100; i++) {
+    if (i === 720) resize(390, 760);
+    if (i === 1500) resize(1024, 600);
+    advance(1, 1 / 30);
+    if (i > 510) assert.equal(colony.spiders.length, 6);
+    for (const a of colony.spiders) for (const b of colony.spiders) {
+      if (a === b) continue;
+      const separation = Math.hypot(a.x - b.x, a.y - b.y);
+      assert(separation > (a.size + b.size) * 0.4, 'overlap on frame ' + i);
+    }
+  }
 });

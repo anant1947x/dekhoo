@@ -453,8 +453,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   replay.addEventListener('click', () => updatePreview(true));
-  container.addEventListener('pointerdown', event => {
-    if (!preview) return;
+  container.addEventListener('click', event => {
+    if (!preview || !event.detail) return;
     const { spiders, w, h } = preview;
     const rect = container.getBoundingClientRect();
     spiders.tap((event.clientX - rect.left) * w / rect.width,

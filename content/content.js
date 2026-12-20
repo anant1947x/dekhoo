@@ -36,14 +36,14 @@
   let cleaned = false;
 
   function reactToTap(event) {
-    if (event.button !== 0 || event.isPrimary === false || !overlay?.isActive ||
+    if (event.button !== 0 || !event.detail || !overlay?.isActive ||
         event.target?.closest?.('#spiderweb-clean-btn, #spiderweb-auto-btn, #spiderweb-done-btn')) return;
     spiderRenderer?.tap(event.clientX, event.clientY, event.timeStamp);
   }
 
   function destroyEffects() {
     requestId++;
-    window.removeEventListener('pointerdown', reactToTap, true);
+    window.removeEventListener('click', reactToTap, true);
     soundManager?.dispose();
     if (dusterEngine && dusterEngine.destroy) dusterEngine.destroy();
     if (spiderRenderer && spiderRenderer.destroy) spiderRenderer.destroy();
@@ -107,7 +107,7 @@
       );
       dusterEngine.onComplete = () => {
         cleaned = true;
-        window.removeEventListener('pointerdown', reactToTap, true);
+        window.removeEventListener('click', reactToTap, true);
       };
 
       const scene = new window.__spiderScene3D(overlay, webRenderer, spiderRenderer, dustSystem);
@@ -118,7 +118,7 @@
       }
       overlay.startRenderLoop(settings.animationSpeed);
       dusterEngine.init();
-      window.addEventListener('pointerdown', reactToTap, { capture: true, passive: true });
+      window.addEventListener('click', reactToTap, { capture: true, passive: true });
       introShown ||= Boolean(spiderRenderer.intro);
       lastDaysSinceVisit = daysSinceVisit;
     } catch (error) {

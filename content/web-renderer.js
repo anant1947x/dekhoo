@@ -44,11 +44,11 @@
     corner(w, h, side, detail) {
       const { rng, scale } = this;
       const right = side % 2, bottom = side > 1;
-      const span = Math.min(w * 0.41, h * 0.52) * (0.63 + 0.14 * detail) *
+      const span = Math.min(w * 0.39, h * 0.49) * (0.63 + 0.13 * detail) *
         (side === 0 ? 0.68 : side === 3 ? 0.84 : 1);
       const rise = span * (0.73 + 0.45 * rng());
       const peg = (x, y, z, fixed) => this.node([right ? w - x : x, bottom ? h - y : y, z], fixed);
-      const folds = [], rows = 5 + 2 * detail;
+      const folds = [], rows = 4 + 2 * detail;
       for (let row = 0; row < rows; row++) {
         const size = 0.09 + 0.91 * ((row + rng() * 0.68) / rows) ** 1.34;
         const left = rise * size * (0.82 + 0.4 * rng());
@@ -153,8 +153,8 @@
     orb(width, height, detail) {
       const { hub, rng, scale } = this;
       const [x, y] = hub.rest;
-      const count = 16 + 2 * detail + Math.floor(rng() * 5),
-        turns = 10 + 2 * detail + Math.floor(rng() * 3);
+      const count = 15 + 2 * detail + Math.floor(rng() * 4),
+        turns = 8 + 2 * detail + Math.floor(rng() * 3);
       const direction = rng() < 0.5 ? 1 : -1;
       const startRay = Math.floor(rng() * count);
       const wrap = (i) => ((i % count) + count) % count;
@@ -331,7 +331,7 @@
         const [to] = routes.splice(Math.floor(rng() * routes.length), 1);
         drape(to, 0.17 + rng() * 0.31, rng() * 1.42 - 0.71, 'capture');
       }
-      for (let i = 0; i < 12 + detail * 5; i++) {
+      for (let i = 0; i < 10 + detail * 4; i++) {
         const run = runs[(i * 5 + 2) % 9];
         const index = 1 + Math.floor(rng() * 5);
         const to = run[index] === from ? run[(index % 5) + 1] : run[index];
@@ -533,9 +533,9 @@
         const h = dt / substeps;
         for (const n of this.nodes) {
           for (let k = 0; k < 3; k++) n.force[k] = (n.rest[k] - n.p[k]) * 42 - n.v[k] * 8;
-          n.force[0] += Math.sin(time * 1.67 + n.rest[1] * 0.011) * 13;
-          n.force[1] += n.load * 65 + wind * 8;
-          n.force[2] -= n.load * 47;
+          n.force[0] += Math.sin(time * 1.22 + n.rest[1] * 0.011) * 8;
+          n.force[1] += n.load * 46 + wind * 3;
+          n.force[2] -= n.load * 35;
         }
         for (const line of this.threads) {
           if (line.broken) continue;
@@ -590,7 +590,7 @@
         const count = clamp(Math.ceil(line.length / 11), 2, 36);
         let prev = line.a.p;
         const old = line.type === 'fold' || line.type === 'lace';
-        const alpha = (line.type === 'guide' ? 0.38 : line.type === 'anchor' ? 0.6 : old ? 0.72 : 0.77) * line.tone;
+        const alpha = (line.type === 'guide' ? 0.31 : line.type === 'anchor' ? 0.5 : old ? 0.67 : 0.68) * line.tone;
         // Stray fibres split from a cable and rejoin it at the next knot.
         const fuzzy = (old && line.tone > 0.71) || (line.type === 'anchor' && line.tone > 0.79);
         let stray = prev;
