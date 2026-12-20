@@ -99,6 +99,7 @@ class DusterEngine {
     if (this.isCleaningMode || this.isAutoCleaning || this.completionStarted) return;
 
     this.isCleaningMode = true;
+    this.spiderRenderer?.setCleaning(true);
     this.isPointerDown = false;
     this.soundManager.init();
     this.overlay.enablePointerEvents();
@@ -117,6 +118,7 @@ class DusterEngine {
   stopManualCleaning() {
     if (!this.isCleaningMode) return;
     this.isCleaningMode = false;
+    this.spiderRenderer?.setCleaning(false);
     this.isPointerDown = false;
     this.overlay.disablePointerEvents();
     this.overlay.setCursor('default');
@@ -188,6 +190,7 @@ class DusterEngine {
     if (this.isAutoCleaning || this.isCleaningMode || this.completionStarted) return;
 
     this.isAutoCleaning = true;
+    this.spiderRenderer?.setCleaning(true);
     this.soundManager.init();
     this._setButtonsHidden(true);
     this.showTooltip('Sweeping every corner…');

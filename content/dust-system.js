@@ -56,10 +56,10 @@ class DustSystem {
     this.particles = [];
     this.settledParticles = [];
 
-    const floatingCounts = { low: 40, medium: 96, high: 160 };
-    const settledCounts = { low: 20, medium: 52, high: 92 };
+    const floatingCounts = { low: 9, medium: 21, high: 42 };
+    const settledCounts = { low: 6, medium: 15, high: 26 };
     const age = Math.max(0, Math.min(1, Number(this.settings._ageIntensity) || 0));
-    const countBoost = Math.round(age * 20);
+    const countBoost = Math.round(age * 6);
     const floatingCount = (floatingCounts[this.settings.dustIntensity] || floatingCounts.medium) + countBoost;
     const settledCount = (settledCounts[this.settings.dustIntensity] || settledCounts.medium) + Math.round(countBoost * 0.55);
     const rng = this._mulberry32(this._seed + this.width * 17 + this.height);
@@ -82,6 +82,7 @@ class DustSystem {
       y: rng() * this.height,
       size: 0.55 + rng() * 1.8,
       opacity: 0.11 + rng() * 0.2,
+      depth: 12 + rng() * 114,
       vx: (rng() - 0.5) * 0.55,
       vy: (rng() - 0.5) * 0.34,
       wobblePhase: rng() * Math.PI * 2,
@@ -139,9 +140,8 @@ class DustSystem {
   _buildStaticAtmosphere() {
     if (!this.width || !this.height) return;
 
-    // The cached layer intentionally renders at a modest resolution. It is
-    // soft grain/vignette by design and is stretched once per display frame.
-    const maxEdge = 1000;
+    // Cache grime on the page surface separately from the airborne geometry.
+    const maxEdge = 1600;
     const scale = Math.min(1, maxEdge / Math.max(this.width, this.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(this.width * scale));
@@ -149,45 +149,123 @@ class DustSystem {
     const ctx = canvas.getContext('2d', { alpha: true });
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
 
-    const colors = this.settings._adaptiveColors || {};
-    const darkSite = Boolean(colors.isDark);
-    const dustRgb = this.hexToRgb(this.settings.particleColor || '#8c7966');
-    const edgeRgb = darkSite ? { r: 4, g: 4, b: 5 } : { r: 35, g: 24, b: 17 };
-    const intensity = this.baseFilmOpacity;
-
-    // One radial vignette, built only on resize. It adds atmosphere without
-    // turning the whole page into a brown coffee stain.
-    const radius = Math.max(this.width, this.height) * 0.76;
-    const vignette = ctx.createRadialGradient(
-      this.width / 2, this.height / 2, Math.min(this.width, this.height) * 0.16,
-      this.width / 2, this.height / 2, radius
-    );
-    vignette.addColorStop(0, 'rgba(0,0,0,0)');
-    vignette.addColorStop(0.6, 'rgba(0,0,0,0)');
-    vignette.addColorStop(1, 'rgba(' + edgeRgb.r + ',' + edgeRgb.g + ',' + edgeRgb.b + ',' + (0.19 * intensity).toFixed(3) + ')');
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, this.width, this.height);
-
-    // Soft accumulated dust at the lower edge and in two random-ish corners.
-    const bottom = ctx.createLinearGradient(0, this.height, 0, this.height - Math.min(180, this.height * 0.25));
-    bottom.addColorStop(0, 'rgba(' + dustRgb.r + ',' + dustRgb.g + ',' + dustRgb.b + ',' + (0.065 * intensity).toFixed(3) + ')');
-    bottom.addColorStop(1, 'rgba(' + dustRgb.r + ',' + dustRgb.g + ',' + dustRgb.b + ',0)');
-    ctx.fillStyle = bottom;
-    ctx.fillRect(0, this.height - Math.min(180, this.height * 0.25), this.width, Math.min(180, this.height * 0.25));
-
     const rng = this._mulberry32(this._seed + 999);
-    const grainCount = Math.round((darkSite ? 1200 : 1700) * (0.45 + intensity));
-    ctx.fillStyle = 'rgba(' + dustRgb.r + ',' + dustRgb.g + ',' + dustRgb.b + ',0.06)';
-    for (let index = 0; index < grainCount; index++) {
-      const x = rng() * this.width;
-      const y = rng() * this.height;
-      const size = rng() < 0.9 ? 0.8 : 1.4;
-      ctx.globalAlpha = (0.12 + rng() * 0.4) * intensity;
-      ctx.fillRect(x, y, size, size);
+    const dark = this.settings._adaptiveColors?.isDark;
+    const intensity = this.baseFilmOpacity;
+    const w = canvas.width;
+    const h = canvas.height;
+    // Multiscale noise breaks up the perimeter into patches of fine powder,
+    // soot and streaks. Only the cached bitmap is used during animation.
+    const noise = document.createElement('canvas');
+    const source = noise.getContext('2d');
+    ctx.resetTransform();
+    for (const [grain, weight] of [[85, 0.5], [27, 0.38], [8, 0.3], [2, 0.24]]) {
+      noise.width = Math.ceil(w / grain) + 1;
+      noise.height = Math.ceil(h / grain) + 1;
+      const layer = source.createImageData(noise.width, noise.height);
+      for (let i = 0; i < layer.data.length; i += 4) {
+        layer.data[i] = 255 * rng();
+        layer.data[i + 3] = 255;
+      }
+      source.putImageData(layer, 0, 0);
+      ctx.globalAlpha = weight;
+      ctx.drawImage(noise, 0, 0, w, h);
+    }
+    const film = ctx.getImageData(0, 0, w, h);
+    const data = film.data;
+    const depth = Math.min(w, h) * 0.105;
+    const edge = d => Math.exp(-d / depth);
+    const sides = Array.from({ length: w }, (_, x) => edge(Math.min(x, w - x)));
+    const streak = sides.map(() => rng() ** 9);
+    for (let y = 0; y < h; y++) {
+      const floor = edge(h - y);
+      const ceiling = edge(y);
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const patch = data[i] / 255;
+        const grit = rng();
+        const rim = sides[x] + floor * 1.18 + ceiling * 0.89;
+        const dirt = Math.max(0, 1.8 * patch + 0.5 * grit - 0.56);
+        // Uneven seepage leaves a darker mineral line at the dried edge.
+        const wetEdge = (0.52 + patch * 1.42 + 0.27 * Math.sin(x / 47) +
+          0.24 * Math.cos(x / 24) + 0.095 * grit) * depth;
+        const water = Math.max(0, 1 - y / wetEdge) * 0.25 +
+          Math.exp(-Math.abs(y - wetEdge) / (depth * 0.044)) * patch * 0.29;
+        const stain = rim * dirt + ceiling * streak[x] * 0.28 + water;
+        const powder = Math.min(1, Math.max(0, (patch - 0.34) * 3.1));
+        data[i] = dark ? 17 + 150 * powder : 104 - 58 * patch;
+        data[i + 1] = dark ? 14 + 131 * powder : 84 - 53 * patch;
+        data[i + 2] = dark ? 12 + 103 * powder : 57 - 33 * patch;
+        const opacity = dark ? 8 + stain * 53 : 13 + 12 * patch + stain * 78;
+        data[i + 3] = Math.min(206, intensity * opacity);
+      }
+    }
+    ctx.putImageData(film, 0, 0);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    this._weatherEdges(ctx, rng, intensity, dark);
+    const grainCount = Math.min(30000, this.width * this.height * 0.007) * intensity;
+    for (let i = 0; i < grainCount; i++) {
+      const horizontal = rng() < 0.64;
+      const along = rng();
+      const inset = rng() ** 3.5 * 0.31;
+      const across = rng() < 0.55 ? 1 - inset : inset;
+      const x = (horizontal ? along : across) * this.width;
+      const y = (horizontal ? across : along) * this.height;
+      const size = 0.55 + rng() ** 6 * 2.3;
+      ctx.fillStyle = rng() < (dark ? 0.66 : 0.23) ? '#d8cdb8' : '#312518';
+      ctx.globalAlpha = (0.06 + rng() * 0.49) * (1 - inset * 2);
+      ctx.fillRect(x, y, size, size * (0.4 + rng()));
     }
     ctx.globalAlpha = 1;
-
+    // Cool the edges of the scene without changing the host page's theme.
+    ctx.save();
+    ctx.scale(this.width, this.height);
+    const shade = ctx.createRadialGradient(.5,.48,.09,.5,.48,.7);
+    shade.addColorStop(0, dark ? 'rgba(4,8,13,.1)' : 'rgba(6,12,17,.14)');
+    shade.addColorStop(.52,dark ? 'rgba(3,7,11,.24)' : 'rgba(7,13,18,.33)');
+    shade.addColorStop(.83,dark ? 'rgba(1,4,8,.43)' : 'rgba(6,11,16,.56)');
+    shade.addColorStop(1,'rgba(1,4,7,.74)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0,0,1,1);
+    ctx.restore();
     this.staticCanvas = canvas;
+  }
+
+  _weatherEdges(ctx, rng, intensity, dark) {
+    ctx.save();
+    const colors = dark ? ['#938675', '#080604'] : ['#fff9eb', '#493421'];
+    const length = Math.min(160, Math.min(this.width, this.height) * 0.2);
+    // Fine branching cracks in the surface with a worn highlight on one lip.
+    const crack = (x, y, angle, span, level) => {
+      const path = new Path2D();
+      path.moveTo(x, y);
+      const count = 8 + Math.floor(rng() * 8);
+      for (let j = 1; j <= count; j++) {
+        const dir = angle + (rng() - 0.5) * 1.5;
+        x += Math.cos(dir) * span / count;
+        y += Math.sin(dir) * span / count;
+        path.lineTo(x, y);
+        if (level && rng() < 0.17) {
+          crack(x, y, angle + (rng() < 0.5 ? 1 : -1) * 0.72, span * 0.32, level - 1);
+        }
+      }
+      ctx.lineWidth = 0.42 + 0.27 * level;
+      ctx.globalAlpha = intensity * (0.22 + level * 0.1);
+      ctx.strokeStyle = colors[1];
+      ctx.stroke(path);
+      ctx.save();
+      ctx.translate(0.8, 0.65);
+      ctx.strokeStyle = colors[0];
+      ctx.stroke(path);
+      ctx.restore();
+    };
+    for (let i = 0; i < 8; i++) {
+      const dir = i * Math.PI / 2;
+      const x = i % 2 ? rng() * this.width : (i % 4 ? this.width : 0);
+      const y = i % 2 ? (i % 4 === 1 ? 0 : this.height) : rng() * this.height;
+      crack(x, y, dir + rng() - 0.5, length * (0.5 + rng()), 2);
+    }
+    ctx.restore();
   }
 
   update(delta) {
@@ -224,12 +302,29 @@ class DustSystem {
       ctx.restore();
     }
 
+    if (!this.flatDust) return;
     for (const particle of this.settledParticles) {
       if (particle.alive && particle.fade > 0) this._drawParticle(ctx, particle, atmosphereAlpha);
     }
     for (const particle of this.particles) {
       if (particle.alive && particle.fade > 0) this._drawParticle(ctx, particle, atmosphereAlpha);
     }
+  }
+
+  buildGeometry(scene) {
+    if (!this.filmOpacity) return;
+    const alpha = this.filmOpacity / this.baseFilmOpacity;
+    const draw = p => {
+      if (!p.alive) return;
+      if (!p.rgb) {
+        const {r,g,b} = this.hexToRgb(p.color);
+        p.rgb = [r/255,g/255,b/255];
+      }
+      const z = p.depth ? p.depth + Math.sin(this.time * p.wobbleRate + p.wobblePhase) * 8 : 0;
+      scene.ball([p.x,p.y,z],p.size*.56,p.rgb,9,alpha*p.opacity*p.fade);
+    };
+    this.particles.forEach(draw);
+    this.settledParticles.forEach(draw);
   }
 
   _drawParticle(ctx, particle, atmosphereAlpha) {
@@ -243,8 +338,11 @@ class DustSystem {
     const radiusSquared = radius * radius;
     const clean = particle => {
       if (!particle.alive) return;
-      const dx = particle.x - x;
-      const dy = particle.y - y;
+      const [px,py] = particle.depth && !this.flatDust
+        ? window.__spiderVectors.project([particle.x,particle.y,particle.depth],this.width,this.height)
+        : [particle.x,particle.y];
+      const dx = px - x;
+      const dy = py - y;
       if (dx * dx + dy * dy > radiusSquared) return;
       particle.fade = Math.max(0, particle.fade - 0.42);
       if (particle.fade <= 0.03) particle.alive = false;
@@ -252,8 +350,19 @@ class DustSystem {
 
     this.particles.forEach(clean);
     this.settledParticles.forEach(clean);
+    if (this.staticCanvas) {
+      const ctx = this.staticCanvas.getContext('2d');
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      const wipe = ctx.createRadialGradient(x, y, radius * 0.55, x, y, radius);
+      wipe.addColorStop(0, 'rgba(0,0,0,0.96)');
+      wipe.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = wipe;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      ctx.restore();
+    }
     const areaFraction = Math.min(0.05, (Math.PI * radiusSquared) / Math.max(1, this.width * this.height));
-    this.filmOpacity = Math.max(0, this.filmOpacity - Math.max(0.012, areaFraction * 5.5));
+    this.filmOpacity = Math.max(0, this.filmOpacity - Math.max(0.001, areaFraction * 0.26));
   }
 
   cleanAll() {
@@ -269,9 +378,7 @@ class DustSystem {
   }
 
   isAllCleaned() {
-    return this.filmOpacity <= 0.01 &&
-      !this.particles.some(particle => particle.alive) &&
-      !this.settledParticles.some(particle => particle.alive);
+    return this.filmOpacity <= 0.01;
   }
 
   hexToRgb(hex) {

@@ -1,509 +1,607 @@
-/* ============================================================
-   Spider Web & Dust — Cobweb Renderer
-   Detailed transparent cobweb assets plus intentionally
-   wall-anchored canvas filaments.
-   ============================================================ */
+// A junction is shared by every thread tied to it. Only finished stitches
+// enter the spring network. The live strand runs from the last knot to the spinnerets.
+(() => {
+  const { add, sub, mul, mix, dot, unit, project } = window.__spiderVectors;
+  const tau = Math.PI * 2;
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
-class WebRenderer {
-  constructor(settings) {
-    this.settings = settings;
-    this.webs = [];
-    this.width = 0;
-    this.height = 0;
-    this.time = 0;
-    this.scrollMotion = 0;
-    this.reducedMotion = window.matchMedia &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    this.cornerAssets = [
-      'assets/cobwebs/corner_heavy.png',
-      'assets/cobwebs/corner_medium.png',
-      'assets/cobwebs/corner_light.png',
-      'assets/cobwebs/corner_medium.png'
-    ];
-    this.clusterAssets = ['assets/cobwebs/cluster.png'];
-    this.strandAssets = ['assets/cobwebs/strand.png'];
-    this.drapeAssets = ['assets/cobwebs/edge_drape.png'];
-
-    // The scene geometry is extension-wide, not based on a hostname. This
-    // makes the same settings read as the same abandoned room on every page.
-    this._baseSeed = this._hashString(this._sceneKey());
-    this._cleanupOld();
-  }
-
-  _sceneKey() {
-    return [
-      'spw-global-web-layout-v4',
-      this.settings.webDensity || 'medium',
-      this.settings.dustIntensity || 'medium'
-    ].join('::');
-  }
-
-  _hashString(value) {
-    let hash = 0;
-    for (let index = 0; index < value.length; index++) {
-      hash = ((hash << 5) - hash) + value.charCodeAt(index);
-      hash |= 0;
-    }
-    return Math.abs(hash) || 42;
-  }
-
-  _mulberry32(seed) {
-    return function () {
-      let value = seed += 0x6D2B79F5;
-      value = Math.imul(value ^ (value >>> 15), value | 1);
-      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
-  _cleanupOld() {
-    document.querySelectorAll('.spw-web-asset, [data-spw-web]').forEach(element => element.remove());
-  }
-
-  onResize(width, height) {
-    this.width = width;
-    this.height = height;
-    this.generateWebs();
-  }
-
-  getDensityConfig() {
-    const base = {
-      low:     { corners: 2, clusters: 1, drapes: 0, assetStrands: 1, canvasStrands: 2 },
-      medium:  { corners: 3, clusters: 2, drapes: 1, assetStrands: 2, canvasStrands: 4 },
-      high:    { corners: 3, clusters: 3, drapes: 1, assetStrands: 3, canvasStrands: 6 },
-      extreme: { corners: 4, clusters: 4, drapes: 2, assetStrands: 4, canvasStrands: 8 }
-    }[this.settings.webDensity] || { corners: 3, clusters: 2, drapes: 1, assetStrands: 2, canvasStrands: 4 };
-
-    const age = Math.max(0, Math.min(1, Number(this.settings._ageIntensity) || 0));
-    return {
-      ...base,
-      // Age subtly deepens opacity but never rearranges a user's chosen scene.
-      ageOpacity: age * 0.12
-    };
-  }
-
-  generateWebs() {
-    this.cleanAll();
-    this._cleanupOld();
-    if (!this.width || !this.height) return;
-
-    const config = this.getDensityConfig();
-    const rng = this._mulberry32(this._baseSeed);
-    const minDimension = Math.min(this.width, this.height);
-
-    this._generateCornerWebs(rng, config, minDimension);
-    this._generateEdgeClusters(rng, config, minDimension);
-    this._generateDrapes(rng, config, minDimension);
-    this._generateAssetStrands(rng, config);
-
-    for (let index = 0; index < config.canvasStrands; index++) {
-      this.webs.push(this._createLongStrand(rng, index, config));
-    }
-  }
-
-  _generateCornerWebs(rng, config, minDimension) {
-    // All four variants are positioned against an actual viewport corner.
-    // The old bottom-right safe-offset caused the floating, misaligned asset.
-    const corners = [
-      { x: 0, y: 0, transform: 'none' },
-      { x: this.width, y: 0, transform: 'scaleX(-1)' },
-      { x: 0, y: this.height, transform: 'scaleY(-1)' },
-      { x: this.width, y: this.height, transform: 'scale(-1,-1)' }
-    ];
-
-    corners.slice(0, config.corners).forEach((corner, index) => {
-      // Slightly bigger at every density while retaining a readable centre.
-      const size = minDimension * (0.285 + rng() * 0.095);
-      const x = corner.x === this.width ? this.width - size : 0;
-      const y = corner.y === this.height ? this.height - size : 0;
-
-      this._placeAsset(this.cornerAssets[index], {
-        x,
-        y,
-        width: size,
-        height: size,
-        transform: corner.transform,
-        opacity: 0.59 + rng() * 0.12 + config.ageOpacity,
-        phase: rng() * Math.PI * 2,
-        label: 'corner web'
-      });
-    });
-  }
-
-  _generateEdgeClusters(rng, config, minDimension) {
-    // Stable edge slots make clusters visibly attached to the room boundary.
-    const slots = [
-      { edge: 'top', at: 0.26, rotation: 8 },
-      { edge: 'right', at: 0.34, rotation: 92 },
-      { edge: 'left', at: 0.58, rotation: -86 },
-      { edge: 'bottom', at: 0.68, rotation: 176 },
-      { edge: 'top', at: 0.73, rotation: -8 }
-    ];
-
-    for (let index = 0; index < config.clusters; index++) {
-      const size = minDimension * (0.18 + rng() * 0.08);
-      const slot = slots[index % slots.length];
-      let x = 0;
-      let y = 0;
-
-      if (slot.edge === 'top') {
-        x = this.width * slot.at - size * 0.5;
-        y = -size * 0.18;
-      } else if (slot.edge === 'right') {
-        x = this.width - size * 0.78;
-        y = this.height * slot.at - size * 0.5;
-      } else if (slot.edge === 'bottom') {
-        x = this.width * slot.at - size * 0.5;
-        y = this.height - size * 0.78;
-      } else {
-        x = -size * 0.22;
-        y = this.height * slot.at - size * 0.5;
+  class SilkWeb {
+    constructor(pattern, w, h, rng, detail, color) {
+      this.pattern = pattern;
+      this.nodes = [];
+      this.threads = [];
+      this.steps = [];
+      this.scraps = [];
+      this.rng = rng;
+      this.color = color;
+      this.cursor = 0;
+      this.torn = 0;
+      this.cooldown = 0;
+      this.cleaned = false;
+      this.scale = Math.min(1.35, Math.min(w, h) / 800);
+      if (pattern === 'fan' || pattern === 'canopy') {
+        this.fringe(w, h, pattern === 'canopy', detail);
+        return;
       }
-
-      this._placeAsset(this.clusterAssets[index % this.clusterAssets.length], {
-        x,
-        y,
-        width: size,
-        height: size,
-        transform: 'rotate(' + slot.rotation + 'deg)',
-        opacity: 0.4 + rng() * 0.12 + config.ageOpacity,
-        phase: rng() * Math.PI * 2,
-        label: 'edge cobweb'
-      });
+      const orb = pattern === 'orb';
+      const width = Math.min(w * (orb ? 0.144 : 0.13), h * 0.253) * (0.8 + rng() * 0.22);
+      const height = Math.min(w * 0.222, h * 0.21) * (0.84 + rng() * 0.21);
+      const x = orb
+        ? Math.max(w * (0.168 + rng() * 0.047), width + Math.min(w * 0.13, h * 0.129))
+        : Math.min(w * (0.79 + rng() * 0.062), w - width - Math.min(w * 0.13, h * 0.125));
+      const y = h * (orb ? 0.254 + rng() * 0.099 : 0.41 + rng() * 0.18);
+      this.hub = this.last = this.node([x, y, 34 * this.scale]);
+      if (orb) this.orb(width, height, detail);
+      else this.sheet(width, height, w, h, detail);
     }
-  }
 
-  _generateDrapes(rng, config, minDimension) {
-    const slots = [
-      { at: 0.35, transform: 'rotate(4deg)' },
-      { at: 0.68, transform: 'scaleX(-1) rotate(-4deg)' }
-    ];
-
-    for (let index = 0; index < config.drapes; index++) {
-      const size = minDimension * (0.29 + rng() * 0.1);
-      const slot = slots[index % slots.length];
-      const x = Math.max(0, Math.min(this.width - size, this.width * slot.at - size * 0.5));
-
-      this._placeAsset(this.drapeAssets[index % this.drapeAssets.length], {
-        x,
-        y: -size * 0.1,
-        width: size,
-        height: size,
-        transform: slot.transform,
-        opacity: 0.42 + rng() * 0.1 + config.ageOpacity,
-        phase: rng() * Math.PI * 2,
-        label: 'hanging cobweb'
-      });
+    // Short open webs at the margins. Work back and forth, occasionally
+    // turning early to leave a gap between two adjacent stays.
+    fringe(w, h, top, detail) {
+      const { rng, scale } = this;
+      const direction = top ? 1 : -1;
+      const edge = top ? 0 : h;
+      const x = w * (top ? 0.53 + rng() * 0.1 : 0.27 + rng() * 0.16);
+      const height = Math.min(w * 0.27, h * (0.17 + rng() * 0.085));
+      const width = Math.min(w * 0.135, h * 0.205) * (0.77 + rng() * 0.36);
+      const hub =
+        (this.hub =
+        this.last =
+          this.node([x, edge + direction * height, scale * (14 + 16 * rng())]));
+      const support = this.node([top ? w : 0, edge + direction * height * (1.28 + 0.32 * rng()), 0], true);
+      this.connect(hub, support, 0.58, 'anchor');
+      const count = 4 + Math.floor(rng() * 4);
+      const rows = 3 + Math.floor(rng() * 3) + Math.floor(detail / 2);
+      const rays = [];
+      for (let i = 0; i < count; i++) {
+        const side = (2 * i) / (count - 1) - 1;
+        const peg = this.node([x + width * (side + 0.1 * (rng() - 0.5)), edge, 0], true);
+        const ray = [hub];
+        for (let j = 1; j <= rows; j++) {
+          const t = (j + 0.11 * (rng() - 0.5)) / (rows + 1);
+          const p = mix(hub.rest, peg.rest, t);
+          p[1] += Math.sin(Math.PI * t) * height * (0.034 + 0.044 * side);
+          p[2] += scale * Math.sin(t * Math.PI) * (rng() * 12 - 5);
+          ray.push(this.node(p));
+        }
+        ray.push(peg);
+        const stays = ray.slice(1).map((n, j) => this.make(ray[j], n, 0.57 + rng() * 0.18, 'radius'));
+        if (i === 0 || i === count - 1) stays.forEach((l) => this.attach(l));
+        else {
+          this.go(peg, stays);
+          this.go(hub);
+        }
+        rays.push(ray);
+      }
+      let k = rng() < 0.5 ? 0 : count - 1;
+      const outward = rng() < 0.5;
+      for (let row = 0; row < rows; row++) {
+        const j = outward ? row + 1 : rows - row;
+        const step = k < count / 2 ? 1 : -1;
+        const stop = step > 0 ? count - 1 - Number(rng() < 0.28) : Number(rng() < 0.28);
+        this.go(rays[k][j]);
+        while (k !== stop) {
+          const from = rays[k][j];
+          k += step;
+          const to = rays[k][j];
+          const span = this.make(from, to, 0.51 + rng() * 0.16, 'capture');
+          span.sag = 0.09 + rng() * 0.1;
+          this.go(to, [span]);
+        }
+      }
+      this.go(hub);
     }
-  }
 
-  _generateAssetStrands(rng, config) {
-    for (let index = 0; index < config.assetStrands; index++) {
-      const width = this.width * (0.38 + rng() * 0.1);
-      const height = Math.min(this.height * 0.27, width * 0.39);
-      const slots = [
-        { x: -width * 0.08, y: -height * 0.16, transform: 'rotate(7deg)' },
-        { x: this.width - width * 0.92, y: -height * 0.16, transform: 'scaleX(-1) rotate(-7deg)' },
-        { x: -width * 0.36, y: this.height * 0.46 - height * 0.5, transform: 'rotate(86deg)' },
-        { x: this.width - width * 0.64, y: this.height * 0.56 - height * 0.5, transform: 'rotate(-86deg)' }
+    go(target, links = [], remove = []) {
+      this.steps.push({ target, links, remove });
+    }
+
+    // A single loose Y carries the first frame. The short upper and longer
+    // lower radii put the hub above the middle of the catching area.
+    orb(width, height, detail) {
+      const { hub, rng, scale } = this;
+      const [x, y] = hub.rest;
+      const count = 12 + 2 * detail + Math.floor(rng() * 6),
+        turns = 5 + detail + Math.floor(rng() * 4);
+      const direction = rng() < 0.5 ? 1 : -1;
+      const startRay = Math.floor(rng() * count);
+      const wrap = (i) => ((i % count) + count) % count;
+      const order = (i) => wrap((i - startRay) * direction);
+      const start = -0.68 + rng() * 0.18;
+      const starter = new Set([0, Math.round(count / 3), Math.round((2 * count) / 3)]);
+      const rim = [],
+        rays = [];
+      const braces = new Map([
+        [Math.round(count * 0.586), [0, y + height * 0.25, 0]],
+        [Math.round(count * 0.835), [x - width * 0.22, 0, 0]]
+      ]);
+      const phase = rng() * tau;
+      for (let i = 0; i < count; i++) {
+        const a = start + (tau * (i + (rng() - 0.5) * 0.28)) / count;
+        const radius =
+          0.94 +
+          0.064 * Math.cos(3 * a + phase) +
+          0.043 * Math.sin(2 * a + phase) +
+          0.029 * Math.cos(5 * a) +
+          0.116 * Number(starter.has(i) || braces.has(i));
+        const dx = width * radius * Math.cos(a);
+        const dy = height * radius * (Math.sin(a) + 0.126);
+        const edge = this.node([
+          x + dx,
+          y + dy,
+          (23 + 14 * Math.sin(a) + 9 * Math.cos(a * 2 + phase)) * scale
+        ]);
+        rim.push(edge);
+        const ray = [hub];
+        for (let j = 0; j < turns; j++) {
+          // Spacing follows the spider's reach. Extra silk outside the
+          // capture area bridges the gap to the unequal supports.
+          const course =
+            (j + 0.84 + (count - 1 - order(i)) / count + 0.17 * (rng() - 0.5) + 0.11 * Math.sin(a * 2 + j)) /
+            (turns + 1.68);
+          const f = Math.min(0.959, course / Math.pow(radius / 0.94, 0.71));
+          const p = mix(hub.rest, edge.rest, f);
+          p[1] += Math.sin(Math.PI * f) * scale * (3 + 1.4 * Math.sin(a));
+          p[2] += Math.sin(Math.PI * f) * scale * (5 * Math.sin(a + phase) - 4);
+          ray.push(this.node(p));
+        }
+        ray.push(edge);
+        rays.push(ray);
+      }
+      const spoke = (i) => rays[i].slice(1).map((n, j) => this.make(rays[i][j], n, 0.75, 'radius'));
+      const pegs = [
+        [x + width * 1.33, 0],
+        [0, y + height * 1.48],
+        [0, Math.max(0, y - height * 1.16)]
       ];
-      const slot = slots[index % slots.length];
+      for (const i of starter) {
+        this.connect(this.node([...pegs.shift(), 0], true), rim[i], 0.86, 'anchor');
+        for (const line of spoke(i)) this.attach(line);
+      }
 
-      this._placeAsset(this.strandAssets[index % this.strandAssets.length], {
-        x: slot.x,
-        y: slot.y,
-        width,
-        height,
-        transform: slot.transform,
-        opacity: 0.25 + rng() * 0.09 + config.ageOpacity,
-        phase: rng() * Math.PI * 2,
-        label: 'wall-anchored cobweb strand'
-      });
-    }
-  }
+      const origin = [...starter][Math.floor(rng() * starter.size)];
+      const step = rng() < 0.5 ? 1 : -1;
+      this.go(rim[origin]);
+      for (let n = 0; n < count; n++) {
+        const i = wrap(origin + n * step);
+        const target = wrap(i + step);
+        const next = rim[target];
+        const line = this.make(rim[i], next, 0.61, 'frame');
+        this.curve(line, rim[wrap(i - step)], rim[wrap(i + 2 * step)]);
+        this.go(next, [line]);
+        const peg = braces.get(target);
+        if (peg) {
+          const fixed = this.node(peg, true);
+          this.go(fixed, [this.make(next, fixed, 0.63, 'anchor')]);
+          this.go(next);
+        }
+      }
+      this.go(hub);
+      // Follow an existing radius out, shift along the frame, and tension
+      // the new radius on the return. Work away from all three supports.
+      const built = new Set(starter);
+      while (built.size < count) {
+        const frontier = [];
+        for (const from of built) {
+          for (const side of [-1, 1]) {
+            const to = wrap(from + side);
+            if (!built.has(to)) frontier.push([from, to]);
+          }
+        }
+        const [from, to] = frontier[Math.floor(rng() * frontier.length)];
+        this.go(rim[from]);
+        this.go(rim[to]);
+        this.go(hub, spoke(to).reverse());
+        built.add(to);
+      }
 
-  _getStrandBlueprints() {
-    const width = this.width;
-    const height = this.height;
-
-    // Every endpoint lies on a screen edge or a screen corner. This is the
-    // structural difference that makes long threads feel connected to walls.
-    return [
-      { start: { x: 0, y: 0 }, control: { x: width * 0.34, y: height * 0.08 }, end: { x: width, y: height * 0.27 }, dual: true },
-      { start: { x: width, y: 0 }, control: { x: width * 0.62, y: height * 0.13 }, end: { x: 0, y: height * 0.31 }, dual: false },
-      { start: { x: 0, y: height }, control: { x: width * 0.14, y: height * 0.68 }, end: { x: width * 0.23, y: 0 }, dual: true },
-      { start: { x: width, y: height }, control: { x: width * 0.86, y: height * 0.64 }, end: { x: width * 0.77, y: 0 }, dual: false },
-      { start: { x: 0, y: height * 0.64 }, control: { x: width * 0.43, y: height * 0.72 }, end: { x: width, y: height * 0.77 }, dual: true },
-      { start: { x: width, y: height * 0.47 }, control: { x: width * 0.78, y: height * 0.72 }, end: { x: width * 0.67, y: height }, dual: false },
-      { start: { x: 0, y: height * 0.25 }, control: { x: width * 0.2, y: height * 0.52 }, end: { x: width * 0.34, y: height }, dual: true },
-      { start: { x: width * 0.45, y: 0 }, control: { x: width * 0.57, y: height * 0.48 }, end: { x: width * 0.79, y: height }, dual: false }
-    ];
-  }
-
-  _createLongStrand(rng, index, config) {
-    const blueprints = this._getStrandBlueprints();
-    const blueprint = blueprints[index % blueprints.length];
-    const path = {
-      start: { ...blueprint.start },
-      control: { ...blueprint.control },
-      end: { ...blueprint.end }
-    };
-    const separation = 5 + rng() * 2.8;
-
-    return {
-      type: 'strand',
-      ...path,
-      dualPath: blueprint.dual ? this._createTwinPath(path, separation) : null,
-      opacity: 0.11 + rng() * 0.055 + config.ageOpacity,
-      thickness: 0.52 + rng() * 0.34,
-      phase: rng() * Math.PI * 2,
-      fade: 1,
-      cleanStrength: 0.46
-    };
-  }
-
-  _createTwinPath(path, separation) {
-    const toward = (from, target, distance) => {
-      const dx = target.x - from.x;
-      const dy = target.y - from.y;
-      const length = Math.max(1, Math.hypot(dx, dy));
-      return { x: from.x + dx / length * distance, y: from.y + dy / length * distance };
-    };
-    const dx = path.end.x - path.start.x;
-    const dy = path.end.y - path.start.y;
-    const length = Math.max(1, Math.hypot(dx, dy));
-    const normal = { x: -dy / length * separation * 0.38, y: dx / length * separation * 0.38 };
-
-    return {
-      start: toward(path.start, path.control, separation),
-      control: { x: path.control.x + normal.x, y: path.control.y + normal.y },
-      end: toward(path.end, path.control, separation)
-    };
-  }
-
-  _placeAsset(asset, options) {
-    const element = document.createElement('img');
-    const colors = this.settings._adaptiveColors || {};
-    const darkSite = Boolean(colors.isDark);
-    const tint = darkSite
-      ? 'brightness(1.2) sepia(0.24) saturate(0.82) contrast(1.04)'
-      : 'brightness(0.48) sepia(0.45) saturate(0.85) contrast(1.14)';
-    const shadow = colors.webShadowColor || 'rgba(0,0,0,0.65)';
-    const highlight = colors.webHighlightColor || 'rgba(255,250,240,0.2)';
-
-    element.src = chrome.runtime.getURL(asset);
-    element.className = 'spw-web-asset';
-    element.dataset.spwWeb = options.label;
-    element.alt = '';
-    element.draggable = false;
-    element.setAttribute('aria-hidden', 'true');
-    element.style.cssText = [
-      'position:fixed',
-      'left:' + options.x.toFixed(1) + 'px',
-      'top:' + options.y.toFixed(1) + 'px',
-      'width:' + options.width.toFixed(1) + 'px',
-      'height:' + options.height.toFixed(1) + 'px',
-      'object-fit:contain',
-      'pointer-events:none',
-      'z-index:2147483647',
-      'opacity:0',
-      'will-change:transform,opacity',
-      'transition:opacity 380ms ease-out',
-      'mix-blend-mode:' + (darkSite ? 'screen' : 'multiply'),
-      'filter:' + tint + ' drop-shadow(3px 5px 7px ' + shadow + ') drop-shadow(-0.5px -0.5px 0.8px ' + highlight + ')',
-      'transform:' + (options.transform || 'none'),
-      'transform-origin:center center'
-    ].join(';');
-
-    // Guard the artwork against aggressive page-wide img/reset rules while
-    // keeping it fully non-interactive. Dynamic transform/opacity writes use
-    // the same priority below.
-    const protectedStyles = {
-      position: 'fixed',
-      left: options.x.toFixed(1) + 'px',
-      top: options.y.toFixed(1) + 'px',
-      width: options.width.toFixed(1) + 'px',
-      height: options.height.toFixed(1) + 'px',
-      'object-fit': 'contain',
-      display: 'block',
-      'max-width': 'none',
-      'max-height': 'none',
-      'pointer-events': 'none',
-      'z-index': '2147483647',
-      'mix-blend-mode': darkSite ? 'screen' : 'multiply',
-      filter: tint + ' drop-shadow(3px 5px 7px ' + shadow + ') drop-shadow(-0.5px -0.5px 0.8px ' + highlight + ')',
-      opacity: '0',
-      transform: options.transform || 'none'
-    };
-    Object.entries(protectedStyles).forEach(([property, value]) => {
-      element.style.setProperty(property, value, 'important');
-    });
-
-    document.documentElement.appendChild(element);
-    const item = {
-      type: 'asset',
-      element,
-      opacity: Math.min(0.92, options.opacity),
-      fade: 1,
-      baseTransform: options.transform || 'none',
-      phase: options.phase,
-      scrollWeight: 0.42 + Math.abs(Math.sin(options.phase || 0)) * 0.58,
-      cleanStrength: 0.3
-    };
-    this.webs.push(item);
-
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (element.isConnected) element.style.setProperty('opacity', String(item.opacity), 'important');
-      });
-    });
-  }
-
-  setScrollMotion(impulse) {
-    this.scrollMotion = Math.max(-18, Math.min(18, Number(impulse) || 0));
-  }
-
-  update(delta) {
-    this.time += delta;
-
-    for (const item of this.webs) {
-      if (item.type !== 'asset' || !item.element || this.reducedMotion) continue;
-      const x = Math.sin(this.time * 0.24 + item.phase) * 0.7;
-      const y = Math.cos(this.time * 0.18 + item.phase) * 0.42;
-      const scrollY = this.scrollMotion * 0.1 * item.scrollWeight;
-      const scrollX = this.scrollMotion * 0.018 * Math.sin(item.phase);
-      const base = item.baseTransform === 'none' ? '' : ' ' + item.baseTransform;
-      // Translate first so a mirror never reverses the tiny physical sway.
-      item.element.style.setProperty('transform', 'translate3d(' +
-        (x + scrollX).toFixed(2) + 'px,' +
-        (y + scrollY).toFixed(2) + 'px,0)' + base, 'important');
-    }
-  }
-
-  render(ctx) {
-    const colors = this.settings._adaptiveColors || {};
-    const rgb = this.hexToRgb(this.settings.webColor || '#d8d0c4');
-    const darkSite = Boolean(colors.isDark);
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    for (const item of this.webs) {
-      if (item.type !== 'strand' || item.fade <= 0) continue;
-      const sway = this.reducedMotion ? 0 : Math.sin(this.time * 0.32 + item.phase) * 0.85;
-      const scrollBend = this.reducedMotion ? 0 : this.scrollMotion * (0.09 + Math.abs(Math.sin(item.phase)) * 0.045);
-      const alpha = item.opacity * item.fade;
-      const shadowAlpha = alpha * (darkSite ? 0.46 : 0.72);
-
-      this._strokeStrand(ctx, item, sway + 1.1, 1.45, 'rgba(10, 7, 5, ' + shadowAlpha + ')', item.thickness * 2.05, scrollBend);
-      this._strokeStrand(ctx, item, sway, 0, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + alpha + ')', item.thickness, scrollBend);
-      this._strokeStrand(ctx, item, sway - 0.35, -0.28, 'rgba(255, 248, 233, ' + (alpha * 0.38) + ')', item.thickness * 0.42, scrollBend);
+      // Outward, widely spaced dry scaffold. Its spans are taken down
+      // individually as the inward adhesive spiral reaches each radius.
+      let prev = hub;
+      const scaffold = new Map();
+      const rounds = rng() < 0.42 ? 1 : 2;
+      const sequence = Array.from({ length: count }, (_, i) => rays[wrap(startRay + direction * i)]);
+      for (let i = 0; i < count * rounds; i++) {
+        const j = 1 + Math.floor((i * (turns - 1)) / (count * rounds));
+        const knot = sequence[i % count][j];
+        const line = this.make(prev, knot, 0.5, 'guide');
+        this.go(knot, [line]);
+        scaffold.set(knot, line);
+        prev = knot;
+      }
+      const spiral = [];
+      for (let j = turns; j > 0; j--) for (const ray of sequence) spiral.push(ray[j]);
+      this.go(spiral[0]);
+      for (let i = 1; i < spiral.length; i++) {
+        const knot = spiral[i];
+        const line = this.make(spiral[i - 1], knot, 0.49 + rng() * 0.17, 'capture');
+        this.curve(line, spiral[i - 2], spiral[i + 1]);
+        this.go(knot, [line], scaffold.has(knot) ? [scaffold.get(knot)] : []);
+      }
+      this.go(hub);
     }
 
-    ctx.restore();
-  }
+    // Build a hanging tangle between diverging supports. Every new run
+    // starts and ends on existing silk, with intermediate attachment sites.
+    sheet(width, height, w, h, detail) {
+      const { hub, rng, scale } = this;
+      const [x, y] = hub.rest;
+      const anchors = [
+        [x - width * 1.96, 0],
+        [w, y - height * 1.01],
+        [x - width * 0.65, h]
+      ];
+      const arms = [];
+      for (const [ax, ay] of anchors) {
+        const arm = [hub];
+        const f = Math.min(0.79, (Math.hypot(width, height) * 0.83) / Math.hypot(ax - x, ay - y));
+        for (const t of [0.24, 0.48, 0.73, 0.97, 1.18]) {
+          const u = t * f;
+          const p = mix(hub.rest, [ax, ay, 0], u);
+          p[1] += scale * 15 * Math.sin(u * Math.PI);
+          arm.push(this.node(p));
+        }
+        arm.push(this.node([ax, ay, 0], true));
+        for (let i = 1; i < arm.length; i++) this.connect(arm[i - 1], arm[i], 0.77, 'anchor');
+        arms.push(arm);
+      }
+      const [left, right, bottom] = rng() < 0.5 ? arms : [arms[1], arms[0], arms[2]];
+      let from = left[4];
+      this.go(from);
+      const runs = [];
+      const drape = (to, drop, depth, type) => {
+        drop *= 0.67 + rng() * 0.59;
+        const line = [from];
+        for (let i = 1; i < 6; i++) {
+          const t = (i + 0.34 * (rng() - 0.5)) / 6;
+          const p = mix(from.rest, to.rest, t);
+          p[1] += Math.sin(t * Math.PI) * height * drop;
+          p[0] += Math.sin(t * Math.PI) * width * depth * 0.15;
+          p[2] += Math.sin(t * Math.PI) * scale * depth * 35;
+          line.push(this.node(p));
+        }
+        line.push(to);
+        const links = line.slice(1).map((k, i) => {
+          const silk = this.make(line[i], k, type === 'frame' ? 0.71 : 0.51 + rng() * 0.14, type);
+          this.curve(silk, line[i - 1], line[i + 2]);
+          return silk;
+        });
+        this.go(to, links);
+        from = to;
+        runs.push(line);
+      };
+      drape(right[4], 0.29, 0.56, 'frame');
+      drape(bottom[2], 0.32, -0.89, 'frame');
+      drape(runs[0][2], 0.19, -1.15, 'frame');
+      const routes = [right[2], left[3], runs[0][4], bottom[3], runs[2][4], runs[1][2]];
+      while (routes.length) {
+        const [to] = routes.splice(Math.floor(rng() * routes.length), 1);
+        drape(to, 0.17 + rng() * 0.31, rng() * 1.42 - 0.71, 'capture');
+      }
+      for (let i = 0; i < 6 + detail * 2; i++) {
+        const run = runs[(i * 5 + 2) % 9];
+        const index = 1 + Math.floor(rng() * 5);
+        const to = run[index] === from ? run[(index % 5) + 1] : run[index];
+        this.go(to, [this.make(from, to, 0.43 + rng() * 0.17, 'capture')]);
+        from = to;
+      }
+    }
 
-  _strokeStrand(ctx, item, sway, offsetY, color, width, scrollBend = 0) {
-    const drawPath = path => {
-      ctx.beginPath();
-      ctx.moveTo(path.start.x, path.start.y + offsetY);
-      ctx.quadraticCurveTo(
-          path.control.x + sway + scrollBend * 0.18,
-          path.control.y + sway * 0.5 + scrollBend + offsetY,
-        path.end.x,
-        path.end.y + offsetY
-      );
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.stroke();
-    };
+    // Hermite tangents across consecutive knots keep the strand smooth
+    // as each junction moves. Keep short partial spans taut near the ends.
+    curve(line, prior, after) {
+      line.prior = prior;
+      line.after = after;
+      line.sag *= 0.19;
+    }
 
-    drawPath(item);
-    if (item.dualPath) drawPath(item.dualPath);
-  }
+    node(rest, pinned = false) {
+      const node = { rest, p: rest.slice(), v: [0, 0, 0], force: [0, 0, 0], load: 0, pinned };
+      this.nodes.push(node);
+      return node;
+    }
 
-  cleanArea(x, y, radius) {
-    for (let index = this.webs.length - 1; index >= 0; index--) {
-      const item = this.webs[index];
-      const touched = item.type === 'asset'
-        ? this._assetIntersects(item, x, y, radius)
-        : this._strandIntersects(item, x, y, radius);
+    make(a, b, r, type) {
+      return {
+        a,
+        b,
+        r,
+        type,
+        inward:
+          type === 'capture' && this.pattern === 'orb'
+            ? unit(sub(this.hub.rest, mix(a.rest, b.rest, 0.5)))
+            : null,
+        length: Math.max(1, Math.hypot(...sub(a.rest, b.rest))),
+        sag: type === 'capture' ? 0.063 + this.rng() * 0.073 : type === 'frame' ? 0.042 : 0.013,
+        strain: 0,
+        broken: false,
+        tone: 0.66 + this.rng() * 0.32
+      };
+    }
 
-      if (!touched) continue;
-      item.fade = Math.max(0, item.fade - item.cleanStrength);
+    attach(thread) {
+      this.threads.push(thread);
+    }
+    connect(a, b, r, type) {
+      this.attach(this.make(a, b, r, type));
+    }
 
-      if (item.element) item.element.style.setProperty('opacity', String(item.opacity * item.fade), 'important');
-      if (item.fade <= 0.03) {
-        if (item.element) item.element.remove();
-        this.webs.splice(index, 1);
+    get next() {
+      return this.cleaned ? null : this.steps[this.cursor];
+    }
+
+    tie() {
+      const step = this.next;
+      if (!step) return;
+      for (const line of step.remove) line.broken = true;
+      for (const link of step.links) this.attach(link);
+      this.last = step.target;
+      this.cursor++;
+      this.last.v[1] += 20 * this.scale;
+    }
+
+    finish() {
+      while (this.next) this.tie();
+    }
+
+    // A shallow catenary approximation shared by contact and rendering.
+    point(thread, t) {
+      const p = mix(thread.a.p, thread.b.p, t);
+      const sag = 4 * t * (1 - t) * thread.length * thread.sag;
+      if (thread.prior || thread.after) {
+        const a = thread.a.p,
+          b = thread.b.p;
+        // Difference between cubic Hermite interpolation and the chord.
+        const left = 0.5 * t * (1 - t) * (1 - t),
+          right = 0.5 * t * t * (1 - t);
+        for (let k = 0; k < 3; k++) {
+          if (thread.prior) p[k] += left * (2 * a[k] - thread.prior.p[k] - b[k]);
+          if (thread.after) p[k] += right * (2 * b[k] - thread.after.p[k] - a[k]);
+        }
+      }
+      if (thread.inward) {
+        const inward = thread.inward;
+        p[0] += inward[0] * sag;
+        p[1] += (inward[1] + 0.27) * sag;
+      } else p[1] += sag;
+      p[2] -= sag * 0.42;
+      return p;
+    }
+
+    grip(pos, radius) {
+      let nearest = null,
+        best = radius * radius;
+      for (const line of this.threads) {
+        if (line.broken) continue;
+        const axis = sub(line.b.p, line.a.p);
+        const t = clamp(dot(sub(pos, line.a.p), axis) / Math.max(0.001, dot(axis, axis)), 0, 1);
+        const p = this.point(line, t);
+        const score = (pos[0] - p[0]) ** 2 + (pos[1] - p[1]) ** 2 + 0.12 * (pos[2] - p[2]) ** 2;
+        if (score < best) {
+          best = score;
+          nearest = { web: this, thread: line, t };
+        }
+      }
+      return nearest;
+    }
+
+    applyWeight({ thread, t }, force) {
+      if (thread.broken) return;
+      thread.a.load += force * (1 - t);
+      thread.b.load += force * t;
+    }
+
+    pluck(p, strength) {
+      const grip = this.grip(p, 90);
+      if (!grip) return;
+      const { a, b } = grip.thread;
+      for (const node of [a, b]) {
+        if (!node.pinned) {
+          node.v[1] += strength;
+          node.v[2] -= strength * 0.8;
+        }
+      }
+    }
+
+    snap(line) {
+      if (line.broken) return;
+      line.broken = true;
+      this.torn++;
+      this.cooldown = 6;
+      const middle = this.point(line, 0.5);
+      for (const root of [line.a, line.b]) {
+        const axis = unit(sub(root.p, middle));
+        if (!root.pinned) root.v = add(root.v, mul(axis, 52));
+        this.scraps.push({ root, tip: middle.slice(), velocity: mul(axis, 120), life: 1.5, r: line.r });
+      }
+    }
+
+    advance(dt, time, wind) {
+      const substeps = Math.ceil(dt * 120);
+      this.cooldown = Math.max(0, this.cooldown - dt);
+      let weakest = null;
+      for (let step = 0; step < substeps; step++) {
+        const h = dt / substeps;
+        for (const n of this.nodes) {
+          for (let k = 0; k < 3; k++) n.force[k] = (n.rest[k] - n.p[k]) * 42 - n.v[k] * 8;
+          n.force[0] += Math.sin(time * 1.67 + n.rest[1] * 0.011) * 13;
+          n.force[1] += n.load * 65 + wind * 8;
+          n.force[2] -= n.load * 47;
+        }
+        for (const line of this.threads) {
+          if (line.broken) continue;
+          const { a, b, length } = line;
+          const dx = b.p[0] - a.p[0],
+            dy = b.p[1] - a.p[1],
+            dz = b.p[2] - a.p[2];
+          const dist = Math.max(0.01, Math.sqrt(dx * dx + dy * dy + dz * dz));
+          const stiffness = line.type === 'capture' ? 155 : 260;
+          const tension = ((dist - length) * stiffness) / dist;
+          a.force[0] += dx * tension;
+          b.force[0] -= dx * tension;
+          a.force[1] += dy * tension;
+          b.force[1] -= dy * tension;
+          a.force[2] += dz * tension;
+          b.force[2] -= dz * tension;
+          // Repeated loading fatigues the fine spiral before the frame.
+          // Give very short spans some absolute slack under a footfall.
+          const stretch = (dist - length) / Math.max(length, 24 * this.scale);
+          line.strain = Math.max(0, line.strain + h * (Math.max(0, stretch - 0.145) * 3 - 0.038));
+          if (
+            line.type === 'capture' &&
+            (line.strain > 1.02 || stretch > 0.76) &&
+            (!weakest || line.strain > weakest.strain)
+          )
+            weakest = line;
+        }
+        for (const n of this.nodes) {
+          if (n.pinned) continue;
+          for (let k = 0; k < 3; k++) {
+            n.v[k] += n.force[k] * h;
+            n.p[k] += n.v[k] * h;
+          }
+        }
+      }
+      if (weakest && !this.cooldown && this.torn < Math.max(1, this.threads.length * 0.036))
+        this.snap(weakest);
+      for (const n of this.nodes) n.load = 0;
+      for (const end of this.scraps) {
+        end.life -= dt;
+        end.velocity[1] += 180 * dt;
+        const move = mul(sub(end.root.p, end.tip), 22 * dt);
+        end.velocity = mul(add(end.velocity, move), Math.exp(-dt * 5));
+        end.tip = add(end.tip, mul(end.velocity, dt));
+      }
+      this.scraps = this.scraps.filter((s) => s.life > 0);
+    }
+
+    draw(scene) {
+      for (const line of this.threads) {
+        if (line.broken) continue;
+        const count = clamp(Math.ceil(line.length / 5), 3, 56);
+        let prev = line.a.p;
+        const alpha = (line.type === 'guide' ? 0.5 : line.type === 'anchor' ? 0.69 : 0.79) * line.tone;
+        for (let i = 1; i <= count; i++) {
+          const p = this.point(line, i / count);
+          const r = line.r * 0.65 * (1 - 0.24 * Math.sin((i / count) * Math.PI));
+          const glint = 0.88 + 0.17 * Math.sin(p[0] * 0.051 + p[1] * 0.025 + p[2] * 0.085);
+          scene.tube(prev, p, r, r, this.color, 8, alpha * glint);
+          prev = p;
+        }
+        if (line.type === 'capture' && line.tone > 0.91)
+          scene.ball(this.point(line, 0.38), 0.79, this.color, 7, 0.73);
+      }
+      for (const { root, tip, r, life } of this.scraps)
+        scene.tube(root.p, tip, r * 0.6, 0.12, this.color, 8, Math.min(0.8, life));
+    }
+
+    cleanArea(x, y, radius, w, h) {
+      let touched = false;
+      for (const line of this.threads) {
+        if (line.broken) continue;
+        const count = Math.max(1, Math.ceil((line.length / radius) * 2));
+        for (let i = 0; i <= count; i++) {
+          const [a, b] = project(this.point(line, i / count), w, h);
+          if ((a - x) ** 2 + (b - y) ** 2 < radius ** 2) {
+            line.broken = true;
+            touched = true;
+            break;
+          }
+        }
+      }
+      if (touched) {
+        this.cleaned = true;
+        this.scraps = [];
       }
     }
   }
 
-  _assetIntersects(item, x, y, radius) {
-    const rect = item.element.getBoundingClientRect();
-    const closestX = Math.max(rect.left, Math.min(x, rect.right));
-    const closestY = Math.max(rect.top, Math.min(y, rect.bottom));
-    const dx = x - closestX;
-    const dy = y - closestY;
-    return dx * dx + dy * dy <= radius * radius;
-  }
-
-  _strandIntersects(item, x, y, radius) {
-    if (this._distanceToQuadratic(item, x, y) <= radius + item.thickness * 4) return true;
-    return Boolean(item.dualPath) &&
-      this._distanceToQuadratic(item.dualPath, x, y) <= radius + item.thickness * 4;
-  }
-
-  _distanceToQuadratic(path, x, y) {
-    let shortest = Infinity;
-    let previous = path.start;
-    const steps = 22;
-    for (let step = 1; step <= steps; step++) {
-      const t = step / steps;
-      const inverse = 1 - t;
-      const current = {
-        x: inverse * inverse * path.start.x + 2 * inverse * t * path.control.x + t * t * path.end.x,
-        y: inverse * inverse * path.start.y + 2 * inverse * t * path.control.y + t * t * path.end.y
-      };
-      shortest = Math.min(shortest, this._distanceToSegment(x, y, previous.x, previous.y, current.x, current.y));
-      previous = current;
+  class WebRenderer {
+    constructor(settings) {
+      this.settings = settings;
+      this.webs = [];
+      this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      this.time = 0;
+      this.revision = 0;
+      // New layout per visit, repeatable topology on every resize.
+      this.seed = Math.floor(Math.random() * 4294967296);
+      this.detail = { low: 0, medium: 1, high: 2, extreme: 3 }[settings.webDensity] ?? 1;
+      for (const c of String(settings._sceneSeed))
+        this.seed = (Math.imul(this.seed, 31) + c.charCodeAt(0)) >>> 0;
     }
-    return shortest;
-  }
 
-  _distanceToSegment(px, py, x1, y1, x2, y2) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    if (dx === 0 && dy === 0) return Math.hypot(px - x1, py - y1);
-    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-  }
-
-  cleanAll() {
-    for (const item of this.webs) {
-      if (item.element) item.element.remove();
+    onResize(w, h) {
+      this.width = w;
+      this.height = h;
+      const settings = this.settings;
+      const detail = this.detail;
+      const rgb = parseInt(settings.webColor.slice(1), 16);
+      const color = [(rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255];
+      let seed = this.seed;
+      const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+      const mirror = rng() < 0.5;
+      settings._firstWeb = this.seed % 10 < 4 ? 1 : 0;
+      const patterns = ['orb', 'sheet', 'fan', 'canopy'].slice(0, Math.min(4, detail + 2));
+      this.webs = patterns.map((pattern, i) => {
+        const web = new SilkWeb(pattern, w, h, rng, detail, color);
+        if (mirror) {
+          for (const node of web.nodes) node.rest[0] = node.p[0] = w - node.rest[0];
+          const flip = (line) => {
+            if (line.inward) line.inward[0] *= -1;
+          };
+          web.threads.forEach(flip);
+          for (const step of web.steps) step.links.forEach(flip);
+        }
+        const old = this.webs[i];
+        web.active = old ? old.active : i === settings._firstWeb;
+        if (this.reducedMotion || settings.spiderEnabled === false) {
+          web.active = true;
+          web.finish();
+        }
+        if (old) {
+          while (web.next && web.cursor < old.cursor) web.tie();
+          old.threads.forEach((line, j) => {
+            if (line.broken) web.threads[j].broken = true;
+          });
+          web.cleaned = old.cleaned;
+          web.torn = old.torn;
+        }
+        return web;
+      });
+      settings._webRoutes = this.webs;
+      this.revision++;
     }
-    this.webs = [];
+
+    update(delta, now, wind) {
+      if (this.reducedMotion) return;
+      this.time += delta;
+      for (const web of this.webs) if (web.active) web.advance(delta, this.time, wind || 0);
+    }
+
+    buildGeometry(scene) {
+      for (const web of this.webs) if (web.active) web.draw(scene);
+    }
+
+    cleanArea(x, y, radius) {
+      this.revision++;
+      for (const web of this.webs) if (web.active) web.cleanArea(x, y, radius, this.width, this.height);
+    }
+
+    cleanAll() {
+      for (const web of this.webs) {
+        web.active = false;
+        web.cleaned = true;
+      }
+      this.revision++;
+    }
+
+    isAllCleaned() {
+      return this.webs.every((web) => !web.active || web.threads.every((line) => line.broken));
+    }
+    destroy() {
+      this.cleanAll();
+    }
   }
 
-  isAllCleaned() {
-    return this.webs.length === 0;
-  }
-
-  destroy() {
-    this.cleanAll();
-    this._cleanupOld();
-  }
-
-  hexToRgb(hex) {
-    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-    return result
-      ? { r: parseInt(result[1], 16), g: parseInt(result[2], 16), b: parseInt(result[3], 16) }
-      : { r: 216, g: 208, b: 196 };
-  }
-}
-
-window.__spiderWebRenderer = WebRenderer;
+  window.__spiderWebRenderer = WebRenderer;
+})();

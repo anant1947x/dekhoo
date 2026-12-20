@@ -24,19 +24,23 @@
   let spiderRenderer = null;
   let soundManager = null;
   let dusterEngine = null;
+  let layoutAnalyzer = null;
+  let layoutObserver = null;
+  let lastSceneUrl = window.location.href;
   let lastDaysSinceVisit = 0;
   let isInitializing = false;
 
-  function getAdaptiveColors(settings) {
-    // Scene geometry and palette deliberately stay extension-wide. Auto is
-    // a cinematic ivory-on-shadow palette rather than page-color detection,
-    // so returning to another site never swaps the room's visual identity.
-    const isDark = settings.theme !== 'light';
+  function getAdaptiveColors(settings, pageTone) {
+    // A web needs a little contrast on the current site, but it should never
+    // read as a bright decal. The page-tone sample is local-only and examines
+    // just computed colours; no page data leaves the tab.
+    const isDark = settings.theme === 'dark' ||
+      (settings.theme === 'auto' && Boolean(pageTone?.isDark));
 
     const adaptive = isDark
       ? {
           isDark: true,
-          webColor: '#e6ded1',
+          webColor: '#d8d2be',
           particleColor: '#c5b7a4',
           dustDark: '#817566',
           dustLight: '#ebe1d2',
@@ -45,7 +49,7 @@
         }
       : {
           isDark: false,
-          webColor: '#725f4d',
+          webColor: '#342e27',
           particleColor: '#716252',
           dustDark: '#493c31',
           dustLight: '#a89680',
@@ -85,7 +89,6 @@
     if (webRenderer && webRenderer.destroy) webRenderer.destroy();
     if (overlay && overlay.destroy) overlay.destroy();
 
-    document.querySelectorAll('.spw-web-asset, .spw-spider, [data-spw-web]').forEach(el => el.remove());
 
     overlay = null;
     webRenderer = null;
@@ -95,19 +98,28 @@
     dusterEngine = null;
   }
 
-  function initEffects(rawSettings, daysSinceVisit) {
+  function initEffects(rawSettings, daysSinceVisit, sceneIdentity = '') {
     if (isInitializing) return;
     isInitializing = true;
 
     try {
       destroyEffects();
 
-      const adaptiveColors = getAdaptiveColors(rawSettings);
+      const LayoutAnalyzer = window.__spiderSceneLayout;
+      if (!LayoutAnalyzer) {
+        console.error('[Spider Web & Dust] Layout analyzer did not load.');
+        return;
+      }
+      layoutAnalyzer = new LayoutAnalyzer();
+      layoutAnalyzer.refresh(window.innerWidth, window.innerHeight, true);
+      const adaptiveColors = getAdaptiveColors(rawSettings, layoutAnalyzer.tone);
       const settings = scaleByAge({
         ...rawSettings,
         webColor: adaptiveColors.webColor,
         particleColor: adaptiveColors.particleColor,
-        _adaptiveColors: adaptiveColors
+        _adaptiveColors: adaptiveColors,
+        _sceneLayout: layoutAnalyzer,
+        _sceneSeed: sceneIdentity || (hostname + '::' + daysSinceVisit)
       }, daysSinceVisit);
 
       const OverlayCanvas = window.__spiderWebOverlay;
@@ -139,10 +151,18 @@
         spiderRenderer
       );
 
-      // Shared loop order: atmosphere → webs → isolated spider updates → duster/sparkles.
+      const scene = new window.__spiderScene3D(overlay, webRenderer, spiderRenderer, dustSystem);
+      if (!scene.gl) {
+        webRenderer.cleanAll();
+        dustSystem.flatDust = true;
+      }
+      // Integrate the loaded web before solving foot placement and drawing.
       overlay.addRenderer(dustSystem);
-      overlay.addRenderer(webRenderer);
-      overlay.addRenderer(spiderRenderer);
+      if (scene.gl) {
+        overlay.addRenderer(webRenderer);
+        overlay.addRenderer(spiderRenderer);
+        overlay.addRenderer(scene);
+      }
       overlay.addRenderer(dusterEngine);
       overlay.startRenderLoop(settings.animationSpeed);
       dusterEngine.init();
@@ -151,7 +171,8 @@
       console.info('[Spider Web & Dust] Scene ready:', {
         density: settings.webDensity,
         ageIntensity: settings._ageIntensity,
-        webCount: webRenderer.webs.length
+        webCount: webRenderer.webs.length,
+        pageTone: adaptiveColors.isDark ? 'dark' : 'light'
       });
     } catch (error) {
       console.error('[Spider Web & Dust] Could not create scene:', error);
@@ -176,7 +197,11 @@
         return response;
       }
 
-      initEffects(response.settings, Number(response.daysSinceVisit) || 0);
+      initEffects(
+        response.settings,
+        Number(response.daysSinceVisit) || 0,
+        hostname + '::' + (Number(response.lastVisit) || response.daysSinceVisit || 'scene')
+      );
       return response;
     } catch (error) {
       if (!chrome.runtime.lastError) {
@@ -198,7 +223,7 @@
     // that result instead of re-checking and accidentally treating the same
     // page view as fresh.
     if (overlay?.isActive) {
-      initEffects(settings, lastDaysSinceVisit);
+      initEffects(settings, lastDaysSinceVisit, hostname + '::active::' + lastDaysSinceVisit);
     } else {
       refreshScene(false);
     }
@@ -227,7 +252,38 @@
     applyChangedSettings(changes.settings.newValue || {});
   });
 
+  function handlePossibleSpaNavigation() {
+    const nextUrl = window.location.href;
+    if (nextUrl === lastSceneUrl) return;
+    lastSceneUrl = nextUrl;
+    // A same-document navigation is still the same tracked host. We do not
+    // write another visit timestamp, but do rebuild from the tab's active
+    // stale-scene state when one exists.
+    refreshScene(false);
+  }
+
+  function installLifecycleObservers() {
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      // The suspension points are viewport anchored. Page mutations only
+      // matter when a client-side router changes the document URL.
+      layoutObserver = new MutationObserver(handlePossibleSpaNavigation);
+      layoutObserver.observe(document.documentElement, { childList: true, subtree: true });
+    }
+
+    window.addEventListener('popstate', handlePossibleSpaNavigation, { passive: true });
+    window.addEventListener('hashchange', handlePossibleSpaNavigation, { passive: true });
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) refreshScene(false);
+    }, { passive: true });
+    window.addEventListener('pagehide', () => {
+      layoutObserver?.disconnect();
+      layoutObserver = null;
+      destroyEffects();
+    }, { once: true, passive: true });
+  }
+
   // The first check is intentionally atomic: the worker calculates stale
   // state from the previous visit, then records this visit after replying.
+  installLifecycleObservers();
   refreshScene(true);
 })();

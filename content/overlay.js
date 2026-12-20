@@ -87,7 +87,7 @@ class OverlayCanvas {
     if (!this.canvas || !this.ctx) return;
 
     // Effects stay visually crisp while avoiding a 4×/9× canvas workload
-    // on high-DPI displays. The DOM image webs retain their native sharpness.
+    // on high-DPI displays. WebGL has its own supersampled depth buffer.
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
@@ -166,6 +166,7 @@ class OverlayCanvas {
     if (this._resizeHandler) window.removeEventListener('resize', this._resizeHandler);
     if (this._scrollHandler) window.removeEventListener('scroll', this._scrollHandler);
     if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
+    for (const renderer of this.renderers) renderer.dispose?.();
     if (this.container?.parentNode) this.container.parentNode.removeChild(this.container);
 
     this.canvas = null;

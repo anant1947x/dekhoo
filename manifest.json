@@ -16,6 +16,8 @@
       "matches": ["<all_urls>"],
       "js": [
         "content/overlay.js",
+        "content/layout-analyzer.js",
+        "content/scene-3d.js",
         "content/web-renderer.js",
         "content/dust-system.js",
         "content/sound-manager.js",
@@ -40,11 +42,5 @@
     "16": "assets/icons/icon-16.png",
     "48": "assets/icons/icon-48.png",
     "128": "assets/icons/icon-128.png"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["assets/cursors/*", "assets/cobwebs/*"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }
