@@ -40,7 +40,7 @@
           </div>
         </div>
         <label class="toggle-switch" id="global-toggle-label">
-          <input type="checkbox" id="global-toggle" checked>
+          <input type="checkbox" id="global-toggle" aria-label="Enable extension" checked>
           <span class="toggle-slider"></span>
         </label>
       </div>
@@ -66,7 +66,7 @@
           <span>Days before webs</span>
         </div>
         <div class="control-input">
-          <input type="range" id="days-slider" min="0" max="90" value="0" class="slider">
+          <input type="range" id="days-slider" aria-label="Days before webs" min="0" max="90" value="0" class="slider">
           <span class="slider-value" id="days-value">0d</span>
         </div>
       </div>
@@ -110,7 +110,11 @@
       <div class="control-row">
         <div class="control-label">
           <span class="control-icon">🕷️</span>
-          <span>Spider count</span>
+          <span>Spiders</span>
+          <label class="toggle-switch small">
+            <input type="checkbox" id="spider-toggle" aria-label="Show spiders" checked>
+            <span class="toggle-slider"></span>
+          </label>
         </div>
         <div class="control-input">
           <input type="range" id="spider-count-slider" min="0" max="6" step="1" value="0" class="slider" aria-label="Spider count, zero follows web density">
@@ -128,7 +132,7 @@
           <span>Enable for this site</span>
         </div>
         <label class="toggle-switch small">
-          <input type="checkbox" id="site-toggle" checked>
+          <input type="checkbox" id="site-toggle" aria-label="Enable for this site" checked>
           <span class="toggle-slider"></span>
         </label>
       </div>

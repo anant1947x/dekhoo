@@ -178,6 +178,12 @@ class SoundManager {
   canPlay() {
     return this.initialized && this.settings.soundEnabled && this.audioCtx;
   }
+
+  dispose() {
+    this.audioCtx?.close().catch(() => {});
+    this.audioCtx = null;
+    this.initialized = false;
+  }
 }
 
 window.__spiderSoundManager = SoundManager;

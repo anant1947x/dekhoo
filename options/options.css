@@ -3,8 +3,6 @@
    Full dashboard with sidebar, cards, and premium aesthetics.
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
 /* ── Reset & Base ─────────────────────────────────────── */
 
 *, *::before, *::after {
@@ -159,7 +157,7 @@ body {
 
 .section-header p {
   font-size: 14px;
-  color: #71717a;
+  color: #a1a1aa;
   margin-top: 4px;
 }
 
@@ -175,6 +173,7 @@ body {
 
 .setting-row {
   display: flex;
+  gap: 20px;
   align-items: center;
   justify-content: space-between;
   padding: 18px 20px;
@@ -203,7 +202,7 @@ body {
 
 .setting-info p {
   font-size: 12px;
-  color: #52525b;
+  color: #9d9da7;
   margin-top: 2px;
 }
 
@@ -229,6 +228,11 @@ body {
   opacity: 0;
   width: 0;
   height: 0;
+}
+
+.toggle-switch:focus-within .toggle-slider {
+  outline: 2px solid #c4b5fd;
+  outline-offset: 3px;
 }
 
 .toggle-slider {
@@ -473,23 +477,37 @@ input:checked + .toggle-slider::before {
   padding: 16px 20px;
 }
 
+.preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.preview-header button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
 .preview-card h3 {
   font-size: 13px;
   font-weight: 600;
   color: #a1a1aa;
-  margin-bottom: 12px;
+  margin: 0;
 }
 
 .preview-container {
   width: 100%;
-  height: 200px;
+  height: clamp(220px, 32vh, 360px);
   background: #18181b;
   border-radius: 8px;
   overflow: hidden;
   position: relative;
 }
 
-#preview-canvas {
+.preview-container canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
@@ -752,16 +770,37 @@ input:checked + .toggle-slider::before {
   }
 
   .nav-item {
+    font-size: 0;
+    gap: 0;
     justify-content: center;
     padding: 10px;
   }
 
   .main-content {
+    min-width: 0;
     margin-left: 60px;
     padding: 24px 20px;
   }
 
   .duster-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 650px) {
+  .setting-row, .option-group, .sites-toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .setting-row:has(.option-group, .setting-control) .setting-info {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

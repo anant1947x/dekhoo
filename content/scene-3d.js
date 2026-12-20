@@ -82,19 +82,22 @@
         return;
       }
       if (kind==1 || kind==2) {
-        float t = y+.04*sin(x*21.)+.055*(noise-.5);
+        float fleck = grain(local*26.)*.55+noise*.45;
+        float t = y+.04*sin(x*21.)+.088*(fleck-.5);
         float edge = band((x-.43-.115*cos(15.*t)-.06*sin(32.*t)+.21*t)/.083);
         float chevron = pow(.5+.5*cos((t-.52*x)*24.),4.)*clamp((.68-x)*4.,0.,1.);
         float pits = band((x-.24)/.07)*(band((t-.12)/.08)+band((t+.29)/.08));
         if (kind==1) {
-          c = mix(c,vec3(.78,.67,.52),clamp(.11+.59*edge+.49*chevron+.26*noise+.17*x-.86*pits,0.,1.));
+          c = mix(c,vec3(.73,.6,.43),clamp(.02+.58*edge+.46*chevron+.38*fleck+.14*x-.86*pits,0.,1.));
+          gloss = .19;
         } else {
           c += vec3(.78,.59,.34)*(band((t+.8-.6*x*x)/.092)+.68*edge*max(-t,0.)+.11*pow(noise,5.));
           gloss = .91;
         }
         if(kind==1) {
           float crossMark = band(x/.105)*band((t+.24)/.56)+band((t+.29)/.078)*band(x/.49);
-          c = mix(c,vec3(.89,.82,.68),clamp(crossMark*.93,0.,1.));
+          c = mix(c,vec3(.89,.82,.68),clamp(crossMark*(.35+fleck),0.,1.));
+          c *= .82+.24*noise+.08*sin((x+.16*t*t)*274.+noise*4.);
         }
       } else if(kind==11) {
         float stripe = band((x-.41+.14*y)/.16);
@@ -103,14 +106,18 @@
         gloss=.23;
       } else if (kind==3 || kind==4) {
         float stripe = band((x-.67+.14*y)/.105)+.7*band(x/.14);
-        float groove = pow(.5+.5*cos(atan(y-.24,x)*13.+2.*x),3.);
-        c *= 1.08-.6*groove;
-        c += vec3(.49,.41,.3)*stripe*(kind==3 ? .88 : .15);
-        gloss = kind==3 ? .45 : .78;
+        float groove = pow(.5+.5*cos(atan(y-.24,x)*13.+2.*x+noise*2.),3.);
+        float fuzz = grain(vec3(x*126.,(y+.3*x*x)*52.,local.z*41.));
+        c *= (.91-.51*groove+.29*fuzz)*(1.-.65*smoothstep(.1,.48,y));
+        c += vec3(.45,.36,.24)*stripe*fuzz*(kind==3 ? .82 : .15);
+        c *= 1.-.47*smoothstep(.39,.8,-y);
+        gloss = kind==3 ? .36 : .78;
       } else if (kind==5 || kind==6) {
-        float ring = band((local.z+.44)*4.)+.82*band((local.z-.52)*5.);
-        c = c*(1.-.43*pow(abs(local.z),5.)) + vec3(.31,.21,.117)*ring*(kind==5 ? 1. : .18);
-        gloss = kind==5 ? .56 : .93;
+        float v = local.z + .14*(noise-.5)+.06*sin(local.x*9.);
+        float ring = band((v+.48)*4.)+.82*band((v-.52)*5.);
+        c = c*(.92-.48*pow(abs(local.z),4.)) + vec3(.26,.18,.105)*ring*(kind==5 ? .97 : .18);
+        c *= .68+.42*noise+.22*grain(local*17.);
+        gloss = kind==5 ? .37 : .8;
       } else if(kind==12) {
         float groove = band((fract((y+.19*x*x)*3.1)-.5)*8.);
         c *= .74+.32*noise-.52*groove;
@@ -210,6 +217,69 @@
     }
   }
 
+  // Keep the articulated model, paths and gestures when WebGL is unavailable.
+  // Use projected primitives, with simpler lighting on the 2D canvas.
+  class CanvasScene {
+    constructor(canvas) {
+      this.ctx = canvas.getContext('2d');
+    }
+
+    color(c, light = 1) {
+      return 'rgb(' + c.map(channel => Math.round(channel * 255 * light)).join(',') + ')';
+    }
+
+    tube(a, b, r, tip, c, kind, alpha = 1) {
+      const ctx = this.ctx;
+      const p = V.project(a, this.width, this.height);
+      const q = V.project(b, this.width, this.height);
+      ctx.lineWidth = Math.max(0.1, r + tip);
+      ctx.strokeStyle = this.color(c, kind === 5 ? 1.32 : 1);
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.beginPath();
+      ctx.moveTo(...p);
+      ctx.lineTo(...q);
+      ctx.stroke();
+    }
+
+    ball(p, radius, c, kind, alpha = 1) {
+      const ctx = this.ctx;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = this.color(c);
+      ctx.beginPath();
+      ctx.arc(...V.project(p, this.width, this.height), radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+
+    ellipsoid(p, x, y, z, c, kind, alpha = 1) {
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.translate(...V.project(p, this.width, this.height));
+      ctx.rotate(Math.atan2(x[1], x[0]));
+      ctx.scale(Math.hypot(...x), Math.hypot(...y));
+      const gradient = ctx.createRadialGradient(-0.32, -0.27, 0, 0, 0, 1);
+      gradient.addColorStop(0, this.color(c, 2.15));
+      gradient.addColorStop(0.35, this.color(c, 1.34));
+      gradient.addColorStop(1, this.color(c, 0.48));
+      ctx.fillStyle = gradient;
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
+      ctx.fill();
+      if (kind === 1 || kind === 11) {
+        ctx.strokeStyle = '#ac8c63';
+        ctx.lineWidth = 0.094;
+        for (let i = -2; i <= 2; i++) {
+          ctx.beginPath();
+          ctx.moveTo(-0.52, i * 0.29 + 0.18);
+          ctx.lineTo(0, i * 0.29 - 0.1);
+          ctx.lineTo(0.52, i * 0.29 + 0.18);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
   class Scene3D {
     constructor(overlay, webs, spiders, dust) {
       this.dust = dust;
@@ -225,7 +295,7 @@
         depth: true
       });
       if (!this.gl) {
-        console.warn('[Spider Web & Dust] WebGL 2 unavailable. Only dust will be shown.');
+        this.flat = new CanvasScene(this.canvas);
         return;
       }
       this.canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
@@ -269,10 +339,18 @@
     onResize(w, h) {
       this.width = w;
       this.height = h;
-      // Supersample even at 1x DPR, bounding allocation on large monitors.
-      this.ratio = Math.min(2.5, Math.max(2, window.devicePixelRatio || 1), Math.sqrt(7000000 / (w * h)));
+      // Additional sampling on the page keeps fine wires visible. The
+      // small settings preview already renders above its display size.
+      const density = this.webs.settings._preview ? 1 : Math.max(1.5, window.devicePixelRatio || 1);
+      this.ratio = Math.min(2, density, Math.sqrt(4000000 / (w * h)));
       this.canvas.width = Math.round(w * this.ratio);
       this.canvas.height = Math.round(h * this.ratio);
+      if (this.flat) {
+        this.flat.width = w;
+        this.flat.height = h;
+        this.flat.ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
+        this.flat.ctx.lineCap = 'round';
+      }
       this.drawn = false;
     }
 
@@ -315,7 +393,7 @@
 
     render() {
       const gl = this.gl;
-      if (!gl || gl.isContextLost()) return;
+      if (gl?.isContextLost()) return;
       if (
         this.webs.reducedMotion &&
         this.drawn &&
@@ -323,6 +401,16 @@
         this.count === this.spiders.spiders.length
       )
         return;
+      if (this.flat) {
+        this.flat.ctx.clearRect(0, 0, this.width, this.height);
+        this.webs.buildGeometry(this.flat);
+        this.spiders.buildGeometry(this.flat);
+        this.drawn = true;
+        this.count = this.spiders.spiders.length;
+        this.revision = this.webs.revision;
+        return;
+      }
+      if (!gl) return;
       for (const batch of this.batches) batch.count = 0;
       this.dust.buildGeometry(this);
       this.webs.buildGeometry(this);
